@@ -56,15 +56,16 @@ Tell the user in one line what started, with the effort, the agent count and the
 
 The workflow returns `confirmed`, `rejected`, `unverified`, `leads`, `notReached`, `lost`, `components`, `skipped`, `mode`. A candidate the dedupe merged into another (same file, category and nearby line, similar title) is kept in full under that finding's `twins`: read them, as a twin can be a different bug the merge hid.
 
-1. **Spot-check** every CRITICAL and HIGH confirmed finding yourself: open the cited lines and the deciding guard. Downgrade or drop with a one-line reason; the panel is a filter, not proof.
-2. **Dedupe against upstream**: for each confirmed finding, look for a later fix on the upstream branch and in open PRs (`git log <head>..<upstream> -- <file>`, `gh pr list --search <file or symbol>`). Mark it `fixed upstream <sha>` or `in PR #n`.
-3. **Write** `report.md` in a run folder: the repository's `plans/<YYYYMMDD>-bug-hunt-<area>/` when it has a `plans/` habit, else a temporary folder outside the repository (your session's scratch folder if it has one). From a git worktree, use the main checkout's `plans/` (it outlives the worktree) and symlink the folder back into the worktree's `plans/`. Also save the raw result as `result.json` next to it. Report layout:
+1. **Merge rewordings.** The workflow merges only near-identical candidates, so two agents describing one bug in different words both reach the report. For confirmed findings in the same file within about 10 lines, read both: when one fix covers both, keep the more precise one and note the other's source under `alsoFoundBy`; otherwise keep both (in a campaign, `area.py` lists these pairs for you).
+2. **Spot-check** every CRITICAL and HIGH confirmed finding yourself: open the cited lines and the deciding guard. Downgrade or drop with a one-line reason; the panel is a filter, not proof.
+3. **Dedupe against upstream**: for each confirmed finding, look for a later fix on the upstream branch and in open PRs (`git log <head>..<upstream> -- <file>`, `gh pr list --search <file or symbol>`). Mark it `fixed upstream <sha>` or `in PR #n`.
+4. **Write** `report.md` in a run folder: the repository's `plans/<YYYYMMDD>-bug-hunt-<area>/` when it has a `plans/` habit, else a temporary folder outside the repository (your session's scratch folder if it has one). From a git worktree, use the main checkout's `plans/` (it outlives the worktree) and symlink the folder back into the worktree's `plans/`. Also save the raw result as `result.json` next to it. Report layout:
    - Header: target, commit(s), mode, effort, components, what was skipped and what was not reached (no silent gaps).
    - A table of every confirmed finding: ID (`<AREA>-B01`..., stable once written, see `campaign.md`), title, severity, category, file:line, since, upstream mark, panel votes (e.g. `2/2`, `2/3`).
    - Per finding: trigger, consequence, contract, fix direction, where the failing test goes.
    - Unverified, then leads, one line each. Rejected candidates: a count, with the list in `result.json`.
    - **Issue drafts**: `python3 -I <skill>/scripts/issues.py result.json issues --repo-url <https URL of the repo> --commit <sha> --report report.md --area <AREA>` (IDs and severities follow the report table) writes `issues/<AREA>-Bnn.md`, one per confirmed finding, ready to paste into an issue: what happens, how to reproduce (steps, expected, actual), why (evidence and contract), suggested fix, where the test goes, and the proof when there is one. Read a few before handing them over: steps must be concrete and match the trigger. Never file them: the user does, or asks for a specific one.
-4. **Transcript**: give the user the table and the two or three findings that matter most, with the report path.
+5. **Transcript**: give the user the table and the two or three findings that matter most, with the report path.
 
 In a campaign, `<skill>/scripts/area.py` and `<skill>/scripts/upstream.py` do most of steps 2–3 (see `campaign.md`).
 

@@ -1,11 +1,12 @@
 // Runs scripts/hunt.mjs with a fake command-line agent (tests/fake_agent.mjs). Run: node tests/check_driver.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { extractJson, hunt } from '../skills/bug-hunt/scripts/hunt.mjs'
+import { extractJson, hunt, prepareLogDir } from '../skills/bug-hunt/scripts/hunt.mjs'
+import { check } from '../skills/bug-hunt/scripts/git-ro.mjs'
 
 const fake = fileURLToPath(new URL('./fake_agent.mjs', import.meta.url))
 const driver = fileURLToPath(new URL('../skills/bug-hunt/scripts/hunt.mjs', import.meta.url))
@@ -47,6 +48,33 @@ try {
   assert.match(r.stderr, /agent logs in .*result\.agents/)
   const bad = spawnSync(process.execPath, [driver, '--agent', 'codex'], { encoding: 'utf8' })
   assert.equal(bad.status, 2)
+  // git-ro: read-only git for the claude preset
+  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', '-O']]) {
+    assert.equal(check(ok), null, ok.join(' '))
+  }
+  for (const bad of [['commit', '-m', 'x'], ['grep', '-Osh', 'x'], ['grep', '-iOsh', 'x'], ['grep', '--open-files-in-pager=sh', 'x'],
+    ['grep', '--open-f=sh', 'x'], ['log', '--output=/tmp/x'], ['log', '--out=/tmp/x'], ['diff', '--ext-diff'], ['cat-file', '--filters', 'HEAD:a'],
+    ['show', '--textconv', 'HEAD'], ['-c', 'core.pager=sh', 'log']]) {
+    assert.notEqual(check(bad), null, bad.join(' '))
+  }
+  const gitRo = fileURLToPath(new URL('../skills/bug-hunt/scripts/git-ro.mjs', import.meta.url))
+  const repo = join(tmp, 'repo')
+  mkdirSync(repo)
+  spawnSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
+  writeFileSync(join(repo, 'a.txt'), 'hello\n')
+  spawnSync('git', ['add', '-A'], { cwd: repo })
+  spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'first'], { cwd: repo })
+  const lg = spawnSync(process.execPath, [gitRo, 'log', '--format=%s'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(lg.stdout.trim(), 'first', lg.stderr)
+  const refused = spawnSync(process.execPath, [gitRo, 'grep', '-Otouch', 'hello'], { cwd: repo, encoding: 'utf8' })
+  assert.equal(refused.status, 2)
+
+  // log folder: never through a link
+  const target = join(tmp, 'elsewhere'), link = join(tmp, 'link.agents')
+  mkdirSync(target)
+  symlinkSync(target, link)
+  assert.throws(() => prepareLogDir(link), /link/)
+
   console.log('driver: ok')
 } finally {
   rmSync(tmp, { recursive: true, force: true })

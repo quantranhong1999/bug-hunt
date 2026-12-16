@@ -10,12 +10,14 @@
 // args.json is the workflow's arguments (root, mode, paths, base, changedFiles, effort, known, context, taxonomy).
 // --agent presets (each agent works read-only in the repository):
 //   codex   codex exec --sandbox read-only --skip-git-repo-check --ephemeral -C {root} -o {out} -
-//   claude  claude -p --permission-mode dontAsk --allowedTools Read Grep Glob "Bash(git log:*)" ...  (cwd {root})
+//   claude  claude -p --restricted --strict-mcp-config --permission-mode dontAsk, tools Read Grep Glob and
+//           "Bash(node git-ro.mjs:*)" (cwd {root}; the repository's own .claude settings and hooks are ignored; git only
+//           through git-ro.mjs, which refuses options that run programs or write files)
 // A custom command runs through the shell with the prompt on stdin; {root} and {out} are replaced (quoted). With
 // {out} the answer is read from that file, else from stdout. The command itself must keep the agent read-only.
 // Each agent's prompt and raw answer are kept in --log-dir (default <out>.agents/). Progress goes to stderr.
 import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -48,14 +50,24 @@ function usage(msg) {
 }
 
 const quote = s => "'" + String(s).replace(/'/g, `'\\''`) + "'"
-const GIT_READ = ['log', 'show', 'blame', 'diff', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file'].map(c => `Bash(git ${c}:*)`)
+// `claude -p` has no OS sandbox: plain git with free arguments can run a program (git grep -O) or write a file
+// (--output), so its agents get git only through git-ro.mjs, which refuses those options.
+const GIT_RO = join(HERE, 'git-ro.mjs')
+const GIT_RO_CMD = 'node ' + GIT_RO
+const PRESET_NOTE = {
+  claude: '\n\nTools here: read and search files with Read, Grep and Glob. Run git only as `' + GIT_RO_CMD + ' <log|show|blame|diff|grep|ls-files|ls-tree|rev-parse|cat-file|shortlog> [args]`, from the repository root (your working directory), instead of `git -C ...`; plain git and other commands are refused.',
+}
 
-function commandFor(agent, root, out) {
+function commandFor(agent, root, out, extraDirs = []) {
   if (agent === 'codex') {
     return { file: 'codex', argv: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '-C', root, '-o', out, '-'], out }
   }
   if (agent === 'claude') {
-    return { file: 'claude', argv: ['-p', '--output-format', 'text', '--permission-mode', 'dontAsk', '--allowedTools', 'Read', 'Grep', 'Glob', ...GIT_READ], cwd: root }
+    // --restricted: ignores the hunted repository's own .claude settings and hooks, and keeps the file tools inside
+    // the repository and the extra folders (taxonomy, known lists); --strict-mcp-config: no MCP servers
+    const dirs = extraDirs.flatMap(d => ['--add-dir', d])
+    return { file: 'claude', argv: ['-p', '--output-format', 'text', '--restricted', '--strict-mcp-config', '--tools', 'Read,Grep,Glob,Bash',
+      '--permission-mode', 'dontAsk', '--allowedTools', `Read,Grep,Glob,Bash(${GIT_RO_CMD}:*)`, ...dirs], cwd: root }
   }
   const cmd = agent.replaceAll('{root}', quote(root)).replaceAll('{out}', quote(out))
   return { file: process.env.SHELL || '/bin/sh', argv: ['-c', cmd], cwd: root, out: agent.includes('{out}') ? out : undefined }
@@ -93,6 +105,19 @@ export function extractJson(text) {
   return null
 }
 
+// The log folder holds prompts and answers about the code: private, never reached through a link.
+export function prepareLogDir(dir) {
+  if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const st = lstatSync(dir)
+  if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('log folder ' + dir + ' is a link or not a folder')
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('log folder ' + dir + ' belongs to another user')
+}
+
+function writeLog(path, text) {
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW || 0), 0o600)
+  try { writeSync(fd, text) } finally { closeSync(fd) }
+}
+
 const schemaNote = schema => '\n\nAnswer with ONE JSON object only (no prose, no code fence) that matches this JSON Schema:\n' + JSON.stringify(schema)
 
 function missingRequired(schema, v) {
@@ -115,7 +140,9 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
   const workflow = new AsyncFunction('args', 'agent', 'parallel', 'phase', 'log', 'budget', src)
   const root = resolve(args.root || '.')
   const scratch = mkdtempSync(join(tmpdir(), 'bug-hunt-'))
-  if (logDir) mkdirSync(logDir, { recursive: true })
+  // folders outside the repository the agents must read: the taxonomy's and the known lists'
+  const extraDirs = [...new Set([args.taxonomy, ...(Array.isArray(args.known) ? args.known : [])].filter(Boolean).map(f => dirname(resolve(f))))].filter(d => d !== root)
+  if (logDir) prepareLogDir(logDir)
   const limit = semaphore(jobs)
   let seq = 0
   const stats = { agents: 0, failed: 0 }
@@ -127,11 +154,12 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
     const started = Date.now()
     say(`  start ${label}`)
     stats.agents++
+    prompt = prompt + (PRESET_NOTE[agentName] || '')
     let full = prompt + (opts.schema ? schemaNote(opts.schema) : '')
     for (let attempt = 1; attempt <= 2; attempt++) {
       const out = join(scratch, file + '-' + attempt + '.txt')
-      const r = await runOnce(commandFor(agentName, root, out), full, timeout)
-      if (logDir) writeFileSync(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
+      const r = await runOnce(commandFor(agentName, root, out, extraDirs), full, timeout)
+      if (logDir) writeLog(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
       if (r.code !== 0) {
         say(`  FAIL  ${label}: exit ${r.code} ${r.stderr.trim().split('\n').slice(-1)[0] || ''}`)
         continue
@@ -160,7 +188,7 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const o = parseArgv(process.argv.slice(2))
   const args = JSON.parse(readFileSync(o.args, 'utf8'))
-  const logDir = o.logDir || (o.out ? o.out.replace(/\.json$/, '') + '.agents' : join(tmpdir(), 'bug-hunt-agents-' + process.pid))
+  const logDir = o.logDir || (o.out ? o.out.replace(/\.json$/, '') + '.agents' : mkdtempSync(join(tmpdir(), 'bug-hunt-agents-')))
   process.stderr.write(`bug-hunt: agent ${o.agent}, ${o.jobs} at a time, agent logs in ${logDir}\n`)
   const t0 = Date.now()
   const { result, stats } = await hunt({ args, agent: o.agent, jobs: o.jobs, timeout: o.timeout, logDir })
