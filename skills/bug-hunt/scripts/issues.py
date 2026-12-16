@@ -9,6 +9,7 @@ Drafts only: nothing is filed. Findings without a `reproduce` field (runs made b
 it existed) get steps derived from `trigger` and `test`, marked as such.
 """
 import json
+import re
 import os
 import sys
 
@@ -65,23 +66,30 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     rows = []  # (id, path as written in the row, line, severity)
     if "--report" in args:
-        import re
         with open(args[args.index("--report") + 1]) as fh:
             for row in fh:
                 m = re.match(r"^\| ([A-Z]\d{2}[a-z]?-B\d+|BUG-\d+) \|", row)
                 loc = re.search(r"`([^`]+\.\w+):(\d+)`", row)
                 if m and loc:
-                    cells = [c.strip() for c in row.split("|")]
+                    # split on unescaped table separators only: area.py writes a literal | in a title as \\|
+                    cells = [c.strip() for c in re.split(r"(?<!\\)\|", row)]
                     # | ID | Finding | Severity | ...: the title is cell 2, the severity the first word of cell 3
                     words = cells[3].split() if len(cells) > 3 else []
                     sev = words[0] if words and words[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else None
                     rows.append((m.group(1), loc.group(1), int(loc.group(2)), sev, cells[2] if len(cells) > 2 else ""))
-    used = set()
-    for n, f in enumerate(data.get("confirmed", []), 1):
+    valid = lambda i: bool(i) and bool(re.match(r"^(?:[A-Z]\d{2}[a-z]?-B\d+|BUG-\d+)$", str(i)))
+    found = data.get("confirmed", [])
+    for f in found:
+        if f.get("id") and not valid(f["id"]):  # an ID becomes a file name: only the documented forms
+            sys.exit(f"invalid finding id {f['id']!r} in result.json")
+    # pass 1: IDs from result.json (authoritative, stable) and from matching report rows
+    used, chosen, sevs = {f["id"] for f in found if f.get("id")}, [None] * len(found), [None] * len(found)
+    for i, f in enumerate(found):
+        if f.get("id"):
+            chosen[i] = f["id"]
         # a row matches on the full path, or on the file name when the row gives only that
-        cands = [r for r in rows if r[2] == f["line"] and r[0] not in used
+        cands = [r for r in rows if r[2] == f["line"]
                  and (r[1] == f["file"] or ("/" not in r[1] and r[1] == os.path.basename(f["file"])))]
-        # an ID in result.json is authoritative (IDs are stable); the report gives an ID only to a finding without one
         if len(cands) > 1:  # two findings on one line (distinct bugs): the title decides
             title = str(f.get("title", "")).replace("|", "\\|").replace("\n", " ").strip()
             cands = [r for r in cands if r[4] == title] or cands
@@ -89,18 +97,29 @@ def main():
         if row and f.get("id") and row[0] != f["id"]:
             print(f"warning: report row {row[0]} cites {f['file']}:{f['line']}, which result.json gives {f['id']}: kept {f['id']}", file=sys.stderr)
             row = None
-        bug_id, sev = (row[0], row[3]) if row else (None, None)
-        bug_id = f.get("id") or bug_id or f"{area}-B{n:02d}"
-        if bug_id in used:
-            sys.exit(f"two findings map to {bug_id}: give each an `id` in result.json or a distinct report row")
-        used.add(bug_id)
+        if row:
+            sevs[i] = row[3]
+            if not chosen[i]:
+                if row[0] in used:
+                    sys.exit(f"two findings map to {row[0]}: give each an `id` in result.json or a distinct report row")
+                chosen[i] = row[0]
+                used.add(row[0])
+    # pass 2: numbers for the rest, never one already taken
+    k = 0
+    for i in range(len(found)):
+        if not chosen[i]:
+            k += 1
+            while f"{area}-B{k:02d}" in used:
+                k += 1
+            chosen[i] = f"{area}-B{k:02d}"
+            used.add(chosen[i])
+    for n, (f, bug_id, sev) in enumerate(zip(found, chosen, sevs), 1):
         if sev:
             f = dict(f, severity=sev)
         path = os.path.join(out_dir, f"{bug_id}.md")
         with open(path, "w") as fh:
             fh.write(render(n, f, repo_url, commit))
         print(path)
-
 
 if __name__ == "__main__":
     main()

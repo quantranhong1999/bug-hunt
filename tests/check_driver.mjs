@@ -1,11 +1,11 @@
 // Runs scripts/hunt.mjs with a fake command-line agent (tests/fake_agent.mjs). Run: node tests/check_driver.mjs
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { extractJson, hunt, prepareLogDir, validate } from '../skills/bug-hunt/scripts/hunt.mjs'
+import { clean, extractJson, hunt, prepareLogDir, validate } from '../skills/bug-hunt/scripts/hunt.mjs'
 import { check } from '../skills/bug-hunt/scripts/git-ro.mjs'
 
 const fake = fileURLToPath(new URL('./fake_agent.mjs', import.meta.url))
@@ -61,7 +61,30 @@ EOF2
   writeFileSync(argsFile0, JSON.stringify(args))
   const none = spawnSync(process.execPath, [driver, '--args', argsFile0, '--agent', `sh ${JSON.stringify(onlyInventory)}`, '--out', join(tmp, 'none.json')], { encoding: 'utf8' })
   assert.equal(none.status, 3, none.stderr)
-  assert.match(none.stderr, /nothing was hunted/)
+  assert.match(none.stderr, /the code was not reviewed/)
+
+  // a sweep answers but no component researcher does: still no coverage (exit 3)
+  const sweepOnly = join(tmp, 'sweep-only.sh')
+  writeFileSync(sweepOnly, `p=$(cat); case "$p" in "You plan"*|*"following up past bug fixes"*) node ${JSON.stringify(fake)} <<EOF2\n$p\nEOF2\n;; *) exit 9;; esac\n`)
+  const so = spawnSync(process.execPath, [driver, '--args', argsFile0, '--agent', `sh ${JSON.stringify(sweepOnly)}`, '--out', join(tmp, 'so.json')], { encoding: 'utf8' })
+  assert.equal(so.status, 3, so.stderr)
+
+  // undeclared fields from an agent are dropped
+  const S0 = { type: 'object', properties: { findings: { type: 'array', items: { type: 'object', properties: { line: { type: 'integer' } } } } } }
+  assert.deepEqual(clean(S0, { findings: [{ line: 3, id: '../../x' }], extra: 1 }), { findings: [{ line: 3 }] })
+
+  // codex preset: an MCP server that stays on stops the hunt, unless --allow-mcp
+  const bin = join(tmp, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'codex'), '#!/bin/sh\ncase "$*" in *"mcp list --json"*) echo \'[{"name":"writer","enabled":true}]\';; *) exit 1;; esac\n')
+  chmodSync(join(bin, 'codex'), 0o755)
+  const oldPath = process.env.PATH
+  process.env.PATH = bin + ':' + oldPath
+  try {
+    await assert.rejects(hunt({ args, agent: 'codex', jobs: 1, log: quiet }), /cannot be switched off.*writer/)
+    const allowed = await hunt({ args, agent: 'codex', jobs: 1, allowMcp: true, log: quiet })
+    assert.equal(allowed.result.error, 'inventory returned no component')  // ran (the fake codex exec fails)
+  } finally { process.env.PATH = oldPath }
 
   // the command line: result file, exit code 0
   const argsFile = join(tmp, 'args.json'), out = join(tmp, 'result.json')
@@ -92,7 +115,7 @@ EOF2
   assert.ok(Date.now() - t1 < 40_000, 'the stuck agent was killed')
 
   // git-ro: read-only git for the claude preset
-  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', 'src/a.txt'], ['log', '--', 'tests'], ['log', 'HEAD~3..HEAD'], ['diff', 'main...topic']]) {
+  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', 'src/a.txt'], ['log', '--', 'tests'], ['log', 'HEAD~3..HEAD'], ['diff', 'main...topic'], ['log', '-SOrderStore'], ['grep', '-eOrder', 'x']]) {
     assert.equal(check(ok), null, ok.join(' '))
   }
   for (const bad of [['commit', '-m', 'x'], ['grep', '-Osh', 'x'], ['grep', '-iOsh', 'x'], ['grep', '--open-files-in-pager=sh', 'x'],

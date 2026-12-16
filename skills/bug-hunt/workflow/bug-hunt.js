@@ -275,7 +275,8 @@ const research = await parallel(units.map(u => () =>
     .then(r => ({ ...u, r }), e => ({ ...u, error: String(e && e.message || e) }))))
 
 const lost = research.filter(x => !x || !x.r).map(x => x ? x.source : '?')
-const researched = research.filter(x => x && x.r).length
+// coverage: component researchers that answered (a sweep can answer empty without reading the code)
+const researched = research.filter(x => x && x.r && x.source.startsWith('research:')).length
 if (lost.length) log('no result from: ' + lost.join(', '))
 let candidates = research.filter(x => x && x.r).flatMap(x => (x.r.findings || []).map(f => ({ f, source: x.source })))
 const leads = research.filter(x => x && x.r).flatMap(x => (x.r.leads || []).map(l => x.source + ': ' + l))

@@ -207,6 +207,42 @@ class IssuesTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+    def run_issues(self, confirmed, report):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp)
+        data = json.loads(json.loads(read(FIXTURE))["result"])
+        data["confirmed"] = confirmed
+        res = os.path.join(tmp, "result.json")
+        write(res, json.dumps(data))
+        rep = os.path.join(tmp, "report.md")
+        write(rep, report)
+        r = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "issues.py"), res, os.path.join(tmp, "issues"),
+                            "--report", rep, "--area", "X01"], capture_output=True, text=True)
+        return r, os.path.join(tmp, "issues")
+
+    def base(self):
+        return json.loads(json.loads(read(FIXTURE))["result"])["confirmed"]
+
+    def test_invalid_id_refused(self):
+        f = dict(self.base()[0], id="../../evil")
+        r, out = self.run_issues([f], "")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(out) and os.listdir(out))
+
+    def test_fallback_numbers_skip_stable_ids(self):
+        a, b = self.base()[0], dict(self.base()[1], id="X01-B01")
+        r, out = self.run_issues([a, b], "")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(sorted(os.listdir(out)), ["X01-B01.md", "X01-B02.md"])
+        self.assertIn(b["title"], read(os.path.join(out, "X01-B01.md")))
+
+    def test_pipe_in_title_keeps_severity_column(self):
+        f = dict(self.base()[1], title="a || b fails", severity="HIGH")
+        r, out = self.run_issues([f], "| X01-B07 | a \\|\\| b fails | LOW | logic | `src/orders/OrderStore.java:212` | | 2/2 | |\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("**Severity:** Low", read(os.path.join(out, "X01-B07.md")))
+
+
 class UpstreamTest(Campaign):
     def make_repos(self):
         origin = os.path.join(self.tmp, "origin")

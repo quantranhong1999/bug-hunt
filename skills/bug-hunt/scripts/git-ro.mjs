@@ -20,6 +20,16 @@ export const SUBCOMMANDS = ['log', 'show', 'blame', 'diff', 'grep', 'ls-files', 
 // run a program, write a file, or read a file outside the repository
 const REFUSED_LONG = ['--open-files-in-pager', '--output', '--ext-diff', '--textconv', '--filters', '--no-index', '--contents', '--show-signature', '--orderfile']
 
+// Short options whose value may be glued to them (-SOrderStore, -n5): the rest of the cluster is their value.
+const VALUE_SHORT = { log: 'SGLnMCBl', show: 'SGLnMCBl', diff: 'SGLMCBl', shortlog: 'nw', grep: 'efABCm', blame: 'LSMC', 'ls-files': 'Xx', 'ls-tree': '', 'rev-parse': '', 'cat-file': '' }
+function shortO(sub, arg) {
+  for (const ch of arg.slice(1)) {
+    if (ch === 'O') return true
+    if ((VALUE_SHORT[sub] || '').includes(ch)) return false
+  }
+  return false
+}
+
 // A path argument outside the repository: `git diff` falls back to comparing plain files (implicit --no-index).
 function outside(arg, root) {
   if (!arg) return false
@@ -50,7 +60,7 @@ export function check(argv, root = realpathSync(process.cwd())) {
     if (options && a.startsWith('--')) {
       const name = a.split('=')[0]
       if (REFUSED_LONG.some(r => r.startsWith(name) || name.startsWith(r))) return `git-ro: option ${a} is not allowed (it can run a program, write a file or read one outside the repository)`
-    } else if (options && /^-[^-]*O/.test(a)) {
+    } else if (options && /^-[^-]/.test(a) && shortO(sub, a)) {
       return `git-ro: option ${a} is not allowed (-O runs a program or reads a file)`
     }
     if (namesOutside(a, options, root)) return `git-ro: ${a} names a file outside the repository`

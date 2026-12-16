@@ -5,19 +5,21 @@
 //
 // Usage:
 //   node hunt.mjs --args args.json --agent codex|claude|"<command>" [--out result.json] [--jobs 4]
-//                 [--timeout 30] [--log-dir DIR]
+//                 [--timeout 30] [--log-dir DIR] [--allow-mcp]
 //
 // args.json is the workflow's arguments (root, mode, paths, base, changedFiles, effort, known, context, taxonomy).
 // --agent presets (each agent works read-only in the repository):
 //   codex   codex exec --sandbox read-only --skip-git-repo-check --ephemeral -C {root} -o {out} -, with every
-//           enabled MCP server of your Codex config switched off (the sandbox does not cover MCP tools)
+//           enabled MCP server of your Codex config switched off (the sandbox does not cover MCP tools); the hunt
+//           stops if one cannot be, unless --allow-mcp
 //   claude  claude -p --restricted --strict-mcp-config --permission-mode dontAsk, tools Read Grep Glob and
 //           "Bash(node git-ro.mjs:*)" (cwd {root}; the repository's own .claude settings and hooks are ignored; git only
 //           through git-ro.mjs, which refuses options that run programs or write files)
 // A custom command runs through the shell with the prompt on stdin; {root} and {out} are replaced (quoted). With
 // {out} the answer is read from that file, else from stdout. The command itself must keep the agent read-only.
 // Each agent's prompt and raw answer are kept in --log-dir (default <out>.agents/, owner-only). Progress goes to stderr.
-// Exit status: 0 done, 1 did not start, 2 bad arguments, 3 no research unit answered (nothing hunted).
+// Exit status: 0 done, 1 did not start (or MCP isolation failed), 2 bad arguments, 3 no component researcher
+// answered (the code was not reviewed).
 import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, closeSync, constants, fchmodSync, existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,6 +40,7 @@ function parseArgv(argv) {
     else if (k === '--jobs') o.jobs = Math.max(1, parseInt(v(), 10) || 1)
     else if (k === '--timeout') o.timeout = Math.max(1, parseFloat(v()) || 30)
     else if (k === '--log-dir') o.logDir = v()
+    else if (k === '--allow-mcp') o.allowMcp = true
     else if (k === '-h' || k === '--help') usage()
     else usage('unknown option ' + k)
   }
@@ -60,18 +63,28 @@ const presetNote = (agent, gitRoCmd) => agent === 'claude'
   : ''
 
 // Codex: the read-only sandbox covers shell commands, not MCP tools, so every MCP server of the user's config is off.
-function codexMcpOff(say = () => {}) {
+function codexMcpOff(root, allowMcp, say = () => {}) {
   const list = c => {
-    const r = spawnSync('codex', [...c, 'mcp', 'list', '--json'], { encoding: 'utf8' })
+    const r = spawnSync('codex', [...c, 'mcp', 'list', '--json'], { encoding: 'utf8', cwd: root })
     try { const v = JSON.parse(r.stdout); return r.status === 0 && Array.isArray(v) ? v : null } catch { return null }
   }
+  const before = list([])
+  if (!before) {
+    if (allowMcp) { say('  warning: could not list the Codex MCP servers; they stay as configured (--allow-mcp)'); return [] }
+    throw new Error('could not list the Codex MCP servers (`codex mcp list --json`): the read-only sandbox does not cover MCP tools, so the hunt stops. Fix that, or pass --allow-mcp.')
+  }
   const off = []
-  for (const x of (list([]) || []).filter(x => x && x.enabled && x.name && /^[\w.-]+$/.test(x.name))) {
+  for (const x of before.filter(x => x && x.enabled && x.name && /^[\w.-]+$/.test(x.name))) {
     const flag = ['-c', `mcp_servers.${x.name}.enabled=false`]
     // an override for a server a plugin defines can make the config invalid: keep only overrides that load
     const after = list([...off, ...flag])
     if (after && after.some(y => y.name === x.name && !y.enabled)) off.push(...flag)
-    else say(`  warning: cannot switch off the Codex MCP server ${x.name} for the hunt`)
+  }
+  // the effective configuration, in the hunted repository (project config included), with the overrides
+  const still = (list(off) || before).filter(x => x && x.enabled).map(x => x.name)
+  if (still.length) {
+    if (allowMcp) say('  warning: Codex MCP servers still on (--allow-mcp): ' + still.join(', '))
+    else throw new Error('these Codex MCP servers cannot be switched off for the hunt: ' + still.join(', ') + '. The read-only sandbox does not cover MCP tools. Disable them in your Codex config (or the plugin that adds them), or pass --allow-mcp to accept them.')
   }
   return off
 }
@@ -93,7 +106,9 @@ function commandFor(agent, root, out, extraDirs = [], ctx = {}) {
 
 // Agents run in their own process groups: on Ctrl-C or SIGTERM the driver ends them before it exits.
 const ACTIVE = new Set()
+let CANCELLED = false
 export function killAll(sig = 'SIGTERM') {
+  CANCELLED = true
   for (const c of ACTIVE) { try { process.kill(-c.pid, sig) } catch { try { c.kill(sig) } catch { /* gone */ } } }
 }
 
@@ -113,6 +128,7 @@ function runOnce(spec, prompt, timeoutMin) {
       ACTIVE.delete(child)
       clearTimeout(timer); clearTimeout(hard)
       killTree('SIGKILL')
+      for (const st of [child.stdin, child.stdout, child.stderr]) { try { st.destroy() } catch { /* closed */ } }
       let answer = stdout
       if (spec.out && existsSync(spec.out)) {
         try { answer = readFileSync(spec.out, 'utf8') } catch (e) { answer = ''; stderr += '\ncannot read the answer file: ' + e.message; if (code === 0) code = -1 }
@@ -165,6 +181,17 @@ function writeLog(path, text) {
 
 const schemaNote = schema => '\n\nAnswer with ONE JSON object only (no prose, no code fence) that matches this JSON Schema:\n' + JSON.stringify(schema)
 
+// A copy with only the properties the schema declares: an agent cannot slip extra fields (an `id`, ...) into results.
+export function clean(schema, v) {
+  if (schema.type === 'object' && v && typeof v === 'object' && !Array.isArray(v)) {
+    const out = {}
+    for (const [k, sub] of Object.entries(schema.properties || {})) if (k in v) out[k] = clean(sub, v[k])
+    return out
+  }
+  if (schema.type === 'array' && Array.isArray(v)) return v.map(x => schema.items ? clean(schema.items, x) : x)
+  return v
+}
+
 // Problems of a value against the JSON Schema subset the workflow uses (type, properties, required, items, enum).
 export function validate(schema, v, path = '$') {
   const errs = []
@@ -195,7 +222,7 @@ function semaphore(n) {
   })
 }
 
-export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, logDir, log: say = m => process.stderr.write(m + '\n') }) {
+export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, logDir, allowMcp = false, log: say = m => process.stderr.write(m + '\n') }) {
   const src = readFileSync(WORKFLOW, 'utf8').replace(/^export const meta = /m, 'const meta = ')
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
   const workflow = new AsyncFunction('args', 'agent', 'parallel', 'phase', 'log', 'budget', src)
@@ -222,13 +249,14 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
     if (/\s/.test(helper)) throw new Error('the temporary folder path has a space: ' + helper + ' (set TMPDIR)')
     ctx.gitRoCmd = 'node ' + helper
   }
-  if (agentName === 'codex') ctx.codexOff = codexMcpOff(say)
+  if (agentName === 'codex') ctx.codexOff = codexMcpOff(root, allowMcp, say)
   if (logDir) prepareLogDir(logDir)
   const limit = semaphore(jobs)
   let seq = 0
   const stats = { agents: 0, failed: 0 }
 
   const agent = (prompt, opts = {}) => limit(async () => {
+    if (CANCELLED) return null
     const n = ++seq
     const label = opts.label || 'agent-' + n
     const file = String(n).padStart(3, '0') + '-' + label.replace(/[^\w.-]+/g, '_')
@@ -238,6 +266,7 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
     prompt = prompt + presetNote(agentName, ctx.gitRoCmd)
     let full = prompt + (opts.schema ? schemaNote(opts.schema) : '')
     for (let attempt = 1; attempt <= 2; attempt++) {
+      if (CANCELLED) return null
       const out = join(scratch, file + '-' + attempt + '.txt')
       const r = await runOnce(commandFor(agentName, root, out, extraDirs, ctx), full, timeout)
       if (logDir) writeLog(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
@@ -248,7 +277,7 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
       if (!opts.schema) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return r.stdout.trim() }
       const v = extractJson(r.stdout)
       const missing = v ? validate(opts.schema, v) : ['no JSON object']
-      if (!missing.length) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return v }
+      if (!missing.length) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return clean(opts.schema, v) }
       say(`  retry ${label}: answer does not match the schema (${missing.slice(0, 3).join('; ')})`)
       full = prompt + schemaNote(opts.schema) + '\n\nYour previous answer did not match the schema (' + missing.join('; ') + '). Answer again with the JSON object only.'
     }
@@ -276,13 +305,13 @@ if (process.argv[1] && isMain()) {
   for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
     process.on(sig, () => { process.stderr.write(`bug-hunt: ${sig}, stopping the agents\n`); killAll('SIGTERM'); setTimeout(() => { killAll('SIGKILL'); process.exit(code) }, 3000) })
   }
-  const { result, stats } = await hunt({ args, agent: o.agent, jobs: o.jobs, timeout: o.timeout, logDir })
+  const { result, stats } = await hunt({ args, agent: o.agent, jobs: o.jobs, timeout: o.timeout, logDir, allowMcp: !!o.allowMcp })
   const text = JSON.stringify(result, null, 1)
   if (o.out) writeFileSync(o.out, text + '\n'); else process.stdout.write(text + '\n')
   process.stderr.write(`bug-hunt: ${stats.agents} agents (${stats.failed} without a usable answer), ${Math.round((Date.now() - t0) / 60000)} min` + (o.out ? `, result in ${o.out}` : '') + '\n')
   // 1: did not start or no inventory; 3: no research unit gave a usable answer (no coverage, not a clean result)
   const failed = !result || result.started === false || result.error
   const noCoverage = result && !failed && result.researched === 0
-  if (noCoverage) process.stderr.write('bug-hunt: no researcher or sweep gave a usable answer: nothing was hunted\n')
+  if (noCoverage) process.stderr.write('bug-hunt: no component researcher gave a usable answer: the code was not reviewed\n')
   process.exitCode = failed ? 1 : noCoverage ? 3 : 0  // no process.exit: let a piped stdout drain
 }
