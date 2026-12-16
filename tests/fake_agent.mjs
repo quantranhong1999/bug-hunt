@@ -14,7 +14,7 @@ if (p.startsWith('You plan a correctness bug hunt')) {
   answer = 'Here is what I found:\n```json\n' + JSON.stringify(empty) + '\n```\n'
 } else if (p.includes('sibling implementations of one contract disagree')) {
   // not JSON the first time: the driver retries once
-  answer = p.includes('Your previous answer was not') ? empty : 'I could not find anything.'
+  answer = p.includes('Your previous answer did not') ? empty : 'I could not find anything.'
 } else if (p.includes('You are one voter on a panel')) {
   const ids = [...p.matchAll(/^#(\d+) \[[^\]]+\] (.*)$/gm)].map(m => ({ index: +m[1], title: m[2] }))
   const yes = 'YES a:1'

@@ -5,13 +5,15 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { extractJson, hunt, prepareLogDir } from '../skills/bug-hunt/scripts/hunt.mjs'
+import { extractJson, hunt, prepareLogDir, validate } from '../skills/bug-hunt/scripts/hunt.mjs'
 import { check } from '../skills/bug-hunt/scripts/git-ro.mjs'
 
 const fake = fileURLToPath(new URL('./fake_agent.mjs', import.meta.url))
 const driver = fileURLToPath(new URL('../skills/bug-hunt/scripts/hunt.mjs', import.meta.url))
 const tmp = mkdtempSync(join(tmpdir(), 'bug-hunt-test-'))
-const args = { root: tmp, taxonomy: '/t.md', effort: 'medium', paths: ['src'] }
+writeFileSync(join(tmp, 'taxonomy.md'), '# taxonomy\n')
+writeFileSync(join(tmp, 'known.md'), '- known bug\n')
+const args = { root: tmp, taxonomy: join(tmp, 'taxonomy.md'), known: [join(tmp, 'known.md')], effort: 'medium', paths: ['src'] }
 const quiet = () => {}
 
 try {
@@ -29,6 +31,11 @@ try {
   assert.deepEqual(result.lost, [])
   assert.equal(stats.failed, 0)
   assert.ok(readdirSync(logDir).some(n => n.includes('sweep_parity') && n.endsWith('-retry.md')), 'the retry is logged')
+  // the agents see private copies of the taxonomy and known lists, not the originals' folders
+  const inv = readFileSync(join(logDir, readdirSync(logDir).find(n => n.includes('research_a'))), 'utf8')
+  assert.match(inv, /bug-hunt-[^/]+\/context\/0-taxonomy\.md/)
+  assert.match(inv, /context\/1-known\.md/)
+  assert.ok(!inv.includes(join(tmp, 'taxonomy.md')))
 
   // {out}: the answer is read from the file the command writes
   const viaFile = await hunt({ args, agent: `node ${JSON.stringify(fake)} > {out}`, jobs: 2, log: quiet })
@@ -48,13 +55,33 @@ try {
   assert.match(r.stderr, /agent logs in .*result\.agents/)
   const bad = spawnSync(process.execPath, [driver, '--agent', 'codex'], { encoding: 'utf8' })
   assert.equal(bad.status, 2)
+  // schema check: nested types, not only top-level keys
+  const S = { type: 'object', required: ['findings'], properties: { findings: { type: 'array', items: { type: 'object', required: ['line'], properties: { line: { type: 'integer' }, severity: { type: 'string', enum: ['HIGH', 'LOW'] } } } } } }
+  assert.deepEqual(validate(S, { findings: [{ line: 3, severity: 'LOW' }] }), [])
+  assert.notDeepEqual(validate(S, { findings: {} }), [])
+  assert.notDeepEqual(validate(S, { findings: [{ line: '3' }] }), [])
+  assert.notDeepEqual(validate(S, { findings: [{ line: 3, severity: 'MAYBE' }] }), [])
+
+  // started through a symlink (a linked skill install): still runs
+  const link2 = join(tmp, 'hunt-link.mjs')
+  symlinkSync(driver, link2)
+  const help = spawnSync(process.execPath, [link2, '--help'], { encoding: 'utf8' })
+  assert.match(help.stderr, /Usage:/)
+
+  // timeout: an agent whose child keeps the pipes open does not hold the run
+  const t1 = Date.now()
+  const stuck = await hunt({ args, agent: '(sleep 600 &); sleep 600', jobs: 1, timeout: 0.05, log: quiet })
+  assert.equal(stuck.result.error, 'inventory returned no component')
+  assert.ok(Date.now() - t1 < 40_000, 'the stuck agent was killed')
+
   // git-ro: read-only git for the claude preset
   for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', '-O']]) {
     assert.equal(check(ok), null, ok.join(' '))
   }
   for (const bad of [['commit', '-m', 'x'], ['grep', '-Osh', 'x'], ['grep', '-iOsh', 'x'], ['grep', '--open-files-in-pager=sh', 'x'],
     ['grep', '--open-f=sh', 'x'], ['log', '--output=/tmp/x'], ['log', '--out=/tmp/x'], ['diff', '--ext-diff'], ['cat-file', '--filters', 'HEAD:a'],
-    ['show', '--textconv', 'HEAD'], ['-c', 'core.pager=sh', 'log']]) {
+    ['show', '--textconv', 'HEAD'], ['-c', 'core.pager=sh', 'log'], ['diff', '--no-index', '/etc/hosts', 'a'], ['diff', '--no-i', 'a', 'b'],
+    ['blame', '--contents', '/etc/hosts', 'a'], ['log', '--show-signature']]) {
     assert.notEqual(check(bad), null, bad.join(' '))
   }
   const gitRo = fileURLToPath(new URL('../skills/bug-hunt/scripts/git-ro.mjs', import.meta.url))

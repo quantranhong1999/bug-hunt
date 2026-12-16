@@ -17,9 +17,9 @@
 // {out} the answer is read from that file, else from stdout. The command itself must keep the agent read-only.
 // Each agent's prompt and raw answer are kept in --log-dir (default <out>.agents/). Progress goes to stderr.
 import { spawn } from 'node:child_process'
-import { closeSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -73,19 +73,34 @@ function commandFor(agent, root, out, extraDirs = []) {
   return { file: process.env.SHELL || '/bin/sh', argv: ['-c', cmd], cwd: root, out: agent.includes('{out}') ? out : undefined }
 }
 
+// Runs one agent. Its own process group, so a timeout ends the whole tree: SIGTERM, then SIGKILL after 10 s; a
+// descendant that keeps the pipes open cannot hold the slot after the agent itself has exited.
 function runOnce(spec, prompt, timeoutMin) {
   return new Promise(res => {
-    const child = spawn(spec.file, spec.argv, { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'] })
-    let stdout = '', stderr = ''
-    const timer = setTimeout(() => { stderr += '\n[timeout]'; child.kill('SIGTERM') }, timeoutMin * 60_000)
-    child.stdout.on('data', d => { stdout += d })
-    child.stderr.on('data', d => { stderr += d })
-    child.on('error', e => { clearTimeout(timer); res({ code: -1, stdout, stderr: stderr + String(e) }) })
-    child.on('close', code => {
-      clearTimeout(timer)
+    const child = spawn(spec.file, spec.argv, { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+    let stdout = '', stderr = '', settled = false, code = null
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    const killTree = sig => { try { process.kill(-child.pid, sig) } catch { try { child.kill(sig) } catch { /* gone */ } } }
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer); clearTimeout(hard)
+      killTree('SIGKILL')
       const answer = spec.out && existsSync(spec.out) ? readFileSync(spec.out, 'utf8') : stdout
       res({ code, stdout: answer, stderr })
-    })
+    }
+    let hard
+    const timer = setTimeout(() => {
+      stderr += '\n[timeout]'
+      killTree('SIGTERM')
+      hard = setTimeout(() => { if (code === null) code = -1; finish() }, 10_000)
+    }, timeoutMin * 60_000)
+    child.stdout.on('data', d => { stdout += d })
+    child.stderr.on('data', d => { stderr += d })
+    child.on('error', e => { stderr += String(e); code = -1; finish() })
+    child.on('exit', (c, sig) => { code = c === null ? -1 : c; setTimeout(finish, 2_000) })
+    child.on('close', () => finish())
     child.stdin.on('error', () => {})
     child.stdin.end(prompt)
   })
@@ -120,8 +135,24 @@ function writeLog(path, text) {
 
 const schemaNote = schema => '\n\nAnswer with ONE JSON object only (no prose, no code fence) that matches this JSON Schema:\n' + JSON.stringify(schema)
 
-function missingRequired(schema, v) {
-  return (schema.required || []).filter(k => !(k in v))
+// Problems of a value against the JSON Schema subset the workflow uses (type, properties, required, items, enum).
+export function validate(schema, v, path = '$') {
+  const errs = []
+  const t = schema.type
+  if (t === 'object') {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return [path + ' is not an object']
+    for (const k of schema.required || []) if (!(k in v)) errs.push(path + '.' + k + ' is missing')
+    for (const [k, sub] of Object.entries(schema.properties || {})) if (k in v) errs.push(...validate(sub, v[k], path + '.' + k))
+  } else if (t === 'array') {
+    if (!Array.isArray(v)) return [path + ' is not an array']
+    if (schema.items) v.forEach((x, i) => errs.push(...validate(schema.items, x, path + '[' + i + ']')))
+  } else if (t === 'string') {
+    if (typeof v !== 'string') errs.push(path + ' is not a string')
+  } else if (t === 'integer') {
+    if (!Number.isInteger(v)) errs.push(path + ' is not an integer')
+  }
+  if (schema.enum && !schema.enum.includes(v)) errs.push(path + ' is not one of ' + schema.enum.join('/'))
+  return errs.slice(0, 10)
 }
 
 function semaphore(n) {
@@ -140,8 +171,19 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
   const workflow = new AsyncFunction('args', 'agent', 'parallel', 'phase', 'log', 'budget', src)
   const root = resolve(args.root || '.')
   const scratch = mkdtempSync(join(tmpdir(), 'bug-hunt-'))
-  // folders outside the repository the agents must read: the taxonomy's and the known lists'
-  const extraDirs = [...new Set([args.taxonomy, ...(Array.isArray(args.known) ? args.known : [])].filter(Boolean).map(f => dirname(resolve(f))))].filter(d => d !== root)
+  // the taxonomy and the known lists live outside the repository: copy them into one private folder, the only extra
+  // folder the agents may read, and point the prompts there
+  const context = join(scratch, 'context')
+  mkdirSync(context, { mode: 0o700 })
+  const copy = (f, i) => {
+    const to = join(context, String(i) + '-' + basename(f))
+    writeFileSync(to, readFileSync(resolve(f)), { mode: 0o600 })
+    return to
+  }
+  args = { ...args }
+  if (args.taxonomy) args.taxonomy = copy(args.taxonomy, 0)
+  if (Array.isArray(args.known)) args.known = args.known.map((f, i) => copy(f, i + 1))
+  const extraDirs = [context]
   if (logDir) prepareLogDir(logDir)
   const limit = semaphore(jobs)
   let seq = 0
@@ -166,10 +208,10 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
       }
       if (!opts.schema) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return r.stdout.trim() }
       const v = extractJson(r.stdout)
-      const missing = v ? missingRequired(opts.schema, v) : ['(no JSON object)']
+      const missing = v ? validate(opts.schema, v) : ['no JSON object']
       if (!missing.length) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return v }
-      say(`  retry ${label}: answer is not the requested JSON (missing ${missing.join(', ')})`)
-      full = prompt + schemaNote(opts.schema) + '\n\nYour previous answer was not a valid JSON object with the required fields (' + missing.join(', ') + '). Answer again with the JSON object only.'
+      say(`  retry ${label}: answer does not match the schema (${missing.slice(0, 3).join('; ')})`)
+      full = prompt + schemaNote(opts.schema) + '\n\nYour previous answer did not match the schema (' + missing.join('; ') + '). Answer again with the JSON object only.'
     }
     stats.failed++
     return null
@@ -185,7 +227,8 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isMain = () => { try { return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url)) } catch { return false } }
+if (process.argv[1] && isMain()) {
   const o = parseArgv(process.argv.slice(2))
   const args = JSON.parse(readFileSync(o.args, 'utf8'))
   const logDir = o.logDir || (o.out ? o.out.replace(/\.json$/, '') + '.agents' : mkdtempSync(join(tmpdir(), 'bug-hunt-agents-')))
@@ -195,5 +238,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const text = JSON.stringify(result, null, 1)
   if (o.out) writeFileSync(o.out, text + '\n'); else process.stdout.write(text + '\n')
   process.stderr.write(`bug-hunt: ${stats.agents} agents (${stats.failed} without a usable answer), ${Math.round((Date.now() - t0) / 60000)} min` + (o.out ? `, result in ${o.out}` : '') + '\n')
-  process.exit(result && (result.started === false || result.error) ? 1 : 0)
+  process.exitCode = result && (result.started === false || result.error) ? 1 : 0  // no process.exit: let a piped stdout drain
 }

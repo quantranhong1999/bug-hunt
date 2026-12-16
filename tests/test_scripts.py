@@ -170,6 +170,22 @@ class IssuesTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+    def test_result_id_wins_over_report_row(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            data = json.loads(json.loads(read(FIXTURE))["result"])
+            data["confirmed"] = [dict(data["confirmed"][1], id="T01-B05")]
+            res = os.path.join(tmp, "result.json")
+            write(res, json.dumps(data))
+            rep = os.path.join(tmp, "report.md")
+            write(rep, "| T01-B09 | stale | LOW | x | `src/orders/OrderStore.java:212` | | 2/2 | |\n")
+            script("issues.py", res, os.path.join(tmp, "issues"), "--report", rep, "--area", "T01")
+            self.assertEqual(os.listdir(os.path.join(tmp, "issues")), ["T01-B05.md"])
+            self.assertIn("**Severity:** High", read(os.path.join(tmp, "issues", "T01-B05.md")))
+        finally:
+            shutil.rmtree(tmp)
+
+
 class UpstreamTest(Campaign):
     def make_repos(self):
         origin = os.path.join(self.tmp, "origin")

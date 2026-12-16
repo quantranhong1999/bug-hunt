@@ -2,8 +2,8 @@
 
 Usage: python3 -I issues.py <result.json> <out-dir> [--repo-url URL] [--commit SHA] [--report report.md] [--area T03]
 
-Writes <out-dir>/<AREA>-Bnn.md (--area, default X01). With --report, each finding takes the ID of the report table row
-that cites its `path:line` (or its file name and line, when only one finding matches) (the report may re-sort or re-rate); otherwise the order of `confirmed`.
+Writes <out-dir>/<AREA>-Bnn.md (--area, default X01). With --report, a finding without an `id` takes the ID of the report table row
+that cites its `path:line` (or its file name and line, when only one finding matches); an `id` in result.json always wins (the report may re-sort or re-rate); otherwise the order of `confirmed`.
 A --report row's severity also overrides the finding's (e.g. "MEDIUM (panel: LOW)").
 Drafts only: nothing is filed. Findings without a `reproduce` field (runs made before
 it existed) get steps derived from `trigger` and `test`, marked as such.
@@ -78,9 +78,13 @@ def main():
         # a row matches on the full path, or on the file name when the row gives only that
         cands = [r for r in rows if r[2] == f["line"] and r[0] not in used
                  and (r[1] == f["file"] or ("/" not in r[1] and r[1] == os.path.basename(f["file"])))]
+        # an ID in result.json is authoritative (IDs are stable); the report gives an ID only to a finding without one
         row = next((r for r in cands if r[0] == f.get("id")), None) or (cands[0] if len(cands) == 1 else None)
+        if row and f.get("id") and row[0] != f["id"]:
+            print(f"warning: report row {row[0]} cites {f['file']}:{f['line']}, which result.json gives {f['id']}: kept {f['id']}", file=sys.stderr)
+            row = None
         bug_id, sev = (row[0], row[3]) if row else (None, None)
-        bug_id = bug_id or f.get("id") or f"{area}-B{n:02d}"
+        bug_id = f.get("id") or bug_id or f"{area}-B{n:02d}"
         if bug_id in used:
             sys.exit(f"two findings map to {bug_id}: give each an `id` in result.json or a distinct report row")
         used.add(bug_id)
