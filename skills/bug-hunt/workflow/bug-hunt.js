@@ -275,6 +275,7 @@ const research = await parallel(units.map(u => () =>
     .then(r => ({ ...u, r }), e => ({ ...u, error: String(e && e.message || e) }))))
 
 const lost = research.filter(x => !x || !x.r).map(x => x ? x.source : '?')
+const researched = research.filter(x => x && x.r).length
 if (lost.length) log('no result from: ' + lost.join(', '))
 let candidates = research.filter(x => x && x.r).flatMap(x => (x.r.findings || []).map(f => ({ f, source: x.source })))
 const leads = research.filter(x => x && x.r).flatMap(x => (x.r.leads || []).map(l => x.source + ': ' + l))
@@ -301,7 +302,7 @@ At most 8 findings. Return only the structured object.`, { label: 'sweep:gap-fil
 candidates = dedupe(candidates).map((c, i) => ({ ...c, index: i + 1 }))
 log(candidates.length + ' candidates after dedupe')
 if (!candidates.length) {
-  return { mode: DIFF ? 'diff' : 'codebase', effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed: [], rejected: [], unverified: [], leads, notReached, lost }
+  return { mode: DIFF ? 'diff' : 'codebase', researched, effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed: [], rejected: [], unverified: [], leads, notReached, lost }
 }
 
 // ---------- 3. panel ----------
@@ -354,4 +355,4 @@ for (const c of candidates) {
 confirmed.sort((a, b) => rank(a.severity) - rank(b.severity))
 log(confirmed.length + ' confirmed, ' + rejected.length + ' rejected, ' + unverified.length + ' unverified')
 
-return { mode: DIFF ? 'diff' : 'codebase', effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed, rejected, unverified, leads, notReached, lost }
+return { mode: DIFF ? 'diff' : 'codebase', researched, effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed, rejected, unverified, leads, notReached, lost }

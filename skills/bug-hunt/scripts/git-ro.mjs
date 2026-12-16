@@ -7,7 +7,10 @@
 // repository (--no-index, --contents, --orderfile / -O, any argument or option value naming a path outside the
 // repository), also abbreviated (git accepts unambiguous prefixes) or bundled with other short
 // flags. Helpers that config could name (pager, external diff, gpg, fsmonitor, hooks) are switched off, and git does
-// not read the system or global config, nor fetch missing objects.
+// not read the system or global config, nor fetch missing objects, nor refresh the index (GIT_OPTIONAL_LOCKS=0).
+// Limit: the repository's own .git/config is still read (git cannot skip it), so a clean/smudge filter it defines
+// can run on worktree diffs. A cloned repository never brings its .git/config; for a checkout you do not trust,
+// use the codex preset (OS sandbox) instead.
 import { spawnSync } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
@@ -20,6 +23,8 @@ const REFUSED_LONG = ['--open-files-in-pager', '--output', '--ext-diff', '--text
 // A path argument outside the repository: `git diff` falls back to comparing plain files (implicit --no-index).
 function outside(arg, root) {
   if (!arg) return false
+  // `..` after a symlink resolves differently for the OS than for path.resolve: refuse it outright (fail closed)
+  if (/(^|[\/\\:])\.\.([\/\\]|$)/.test(arg)) return true
   const p = resolve(root, arg)
   if (!existsSync(p)) return false
   let real
@@ -64,7 +69,7 @@ if (process.argv[1] && isMain()) {
   const safe = ['--no-pager', ...off.flatMap(c => ['-c', c])]
   const extra = ['log', 'show', 'diff'].includes(sub) ? ['--no-ext-diff', '--no-textconv'] : sub === 'blame' ? ['--no-textconv'] : []
   const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_ATTR_NOSYSTEM: '1', GIT_NO_LAZY_FETCH: '1',
-    GIT_TERMINAL_PROMPT: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EXTERNAL_DIFF: '' }
+    GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_PAGER: 'cat', PAGER: 'cat', GIT_EXTERNAL_DIFF: '' }
   const r = spawnSync('git', [...safe, sub, ...extra, ...rest], { stdio: 'inherit', env })
   process.exit(r.status === null ? 1 : r.status)
 }

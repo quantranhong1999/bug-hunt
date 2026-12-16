@@ -46,6 +46,23 @@ try {
   assert.equal(broken.result.error, 'inventory returned no component')
   assert.ok(broken.stats.failed >= 1)
 
+  // an answer file the driver cannot read: that agent fails, the run goes on
+  const unreadable = await hunt({ args, agent: 'mkdir {out}', jobs: 2, log: quiet })
+  assert.equal(unreadable.result.error, 'inventory returned no component')
+
+  // no research unit answers: exit status 3 (no coverage), not 0
+  const onlyInventory = join(tmp, 'only-inventory.sh')
+  writeFileSync(onlyInventory, `p=$(cat); case "$p" in "You plan"*) node ${JSON.stringify(fake)} <<EOF2
+$p
+EOF2
+;; *) exit 9;; esac
+`)
+  const argsFile0 = join(tmp, 'args0.json')
+  writeFileSync(argsFile0, JSON.stringify(args))
+  const none = spawnSync(process.execPath, [driver, '--args', argsFile0, '--agent', `sh ${JSON.stringify(onlyInventory)}`, '--out', join(tmp, 'none.json')], { encoding: 'utf8' })
+  assert.equal(none.status, 3, none.stderr)
+  assert.match(none.stderr, /nothing was hunted/)
+
   // the command line: result file, exit code 0
   const argsFile = join(tmp, 'args.json'), out = join(tmp, 'result.json')
   writeFileSync(argsFile, JSON.stringify(args))
@@ -75,7 +92,7 @@ try {
   assert.ok(Date.now() - t1 < 40_000, 'the stuck agent was killed')
 
   // git-ro: read-only git for the claude preset
-  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', 'src/a.txt'], ['log', '--', 'tests']]) {
+  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', 'src/a.txt'], ['log', '--', 'tests'], ['log', 'HEAD~3..HEAD'], ['diff', 'main...topic']]) {
     assert.equal(check(ok), null, ok.join(' '))
   }
   for (const bad of [['commit', '-m', 'x'], ['grep', '-Osh', 'x'], ['grep', '-iOsh', 'x'], ['grep', '--open-files-in-pager=sh', 'x'],
@@ -84,7 +101,7 @@ try {
     ['blame', '--contents', '/etc/hosts', 'a'], ['log', '--show-signature'], ['diff', '/etc/hosts', '/etc/passwd'], ['diff', '--', relative(process.cwd(), '/etc/hosts'), 'a'],
     ['log', '-O/etc/hosts'], ['diff', '--orderfile=/etc/hosts'], ['grep', '--file=/etc/hosts'], ['grep', '-f/etc/hosts'], ['grep', '-if/etc/hosts'],
     ['grep', '-f', '/etc/hosts'], ['ls-files', '--exclude-from=/etc/hosts'], ['ls-files', '-X/etc/hosts'], ['blame', '--ignore-revs-file=/etc/hosts', 'a'],
-    ['blame', '-S', '/etc/hosts', 'a']]) {
+    ['blame', '-S', '/etc/hosts', 'a'], ['diff', 'x/../../y'], ['grep', '--file=sub/../../z'], ['show', 'HEAD:../x'], ['log', '--', '..']]) {
     assert.notEqual(check(bad), null, bad.join(' '))
   }
   const gitRo = fileURLToPath(new URL('../skills/bug-hunt/scripts/git-ro.mjs', import.meta.url))

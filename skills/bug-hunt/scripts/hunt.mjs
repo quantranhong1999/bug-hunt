@@ -9,15 +9,17 @@
 //
 // args.json is the workflow's arguments (root, mode, paths, base, changedFiles, effort, known, context, taxonomy).
 // --agent presets (each agent works read-only in the repository):
-//   codex   codex exec --sandbox read-only --skip-git-repo-check --ephemeral -C {root} -o {out} -
+//   codex   codex exec --sandbox read-only --skip-git-repo-check --ephemeral -C {root} -o {out} -, with every
+//           enabled MCP server of your Codex config switched off (the sandbox does not cover MCP tools)
 //   claude  claude -p --restricted --strict-mcp-config --permission-mode dontAsk, tools Read Grep Glob and
 //           "Bash(node git-ro.mjs:*)" (cwd {root}; the repository's own .claude settings and hooks are ignored; git only
 //           through git-ro.mjs, which refuses options that run programs or write files)
 // A custom command runs through the shell with the prompt on stdin; {root} and {out} are replaced (quoted). With
 // {out} the answer is read from that file, else from stdout. The command itself must keep the agent read-only.
-// Each agent's prompt and raw answer are kept in --log-dir (default <out>.agents/). Progress goes to stderr.
-import { spawn } from 'node:child_process'
-import { closeSync, constants, existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
+// Each agent's prompt and raw answer are kept in --log-dir (default <out>.agents/, owner-only). Progress goes to stderr.
+// Exit status: 0 done, 1 did not start, 2 bad arguments, 3 no research unit answered (nothing hunted).
+import { spawn, spawnSync } from 'node:child_process'
+import { chmodSync, closeSync, constants, fchmodSync, existsSync, lstatSync, realpathSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -53,24 +55,46 @@ const quote = s => "'" + String(s).replace(/'/g, `'\\''`) + "'"
 // `claude -p` has no OS sandbox: plain git with free arguments can run a program (git grep -O) or write a file
 // (--output), so its agents get git only through git-ro.mjs, which refuses those options.
 const GIT_RO = join(HERE, 'git-ro.mjs')
-const GIT_RO_CMD = 'node ' + GIT_RO
-const PRESET_NOTE = {
-  claude: '\n\nTools here: read and search files with Read, Grep and Glob. Run git only as `' + GIT_RO_CMD + ' <log|show|blame|diff|grep|ls-files|ls-tree|rev-parse|cat-file|shortlog> [args]`, from the repository root (your working directory), instead of `git -C ...`; plain git and other commands are refused.',
+const presetNote = (agent, gitRoCmd) => agent === 'claude'
+  ? '\n\nTools here: read and search files with Read, Grep and Glob. Run git only as `' + gitRoCmd + ' <log|show|blame|diff|grep|ls-files|ls-tree|rev-parse|cat-file|shortlog> [args]`, from the repository root (your working directory), instead of `git -C ...`; plain git and other commands are refused.'
+  : ''
+
+// Codex: the read-only sandbox covers shell commands, not MCP tools, so every MCP server of the user's config is off.
+function codexMcpOff(say = () => {}) {
+  const list = c => {
+    const r = spawnSync('codex', [...c, 'mcp', 'list', '--json'], { encoding: 'utf8' })
+    try { const v = JSON.parse(r.stdout); return r.status === 0 && Array.isArray(v) ? v : null } catch { return null }
+  }
+  const off = []
+  for (const x of (list([]) || []).filter(x => x && x.enabled && x.name && /^[\w.-]+$/.test(x.name))) {
+    const flag = ['-c', `mcp_servers.${x.name}.enabled=false`]
+    // an override for a server a plugin defines can make the config invalid: keep only overrides that load
+    const after = list([...off, ...flag])
+    if (after && after.some(y => y.name === x.name && !y.enabled)) off.push(...flag)
+    else say(`  warning: cannot switch off the Codex MCP server ${x.name} for the hunt`)
+  }
+  return off
 }
 
-function commandFor(agent, root, out, extraDirs = []) {
+function commandFor(agent, root, out, extraDirs = [], ctx = {}) {
   if (agent === 'codex') {
-    return { file: 'codex', argv: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '-C', root, '-o', out, '-'], out }
+    return { file: 'codex', argv: ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', ...(ctx.codexOff || []), '-C', root, '-o', out, '-'], out }
   }
   if (agent === 'claude') {
     // --restricted: ignores the hunted repository's own .claude settings and hooks, and keeps the file tools inside
     // the repository and the extra folders (taxonomy, known lists); --strict-mcp-config: no MCP servers
     const dirs = extraDirs.flatMap(d => ['--add-dir', d])
     return { file: 'claude', argv: ['-p', '--output-format', 'text', '--restricted', '--strict-mcp-config', '--tools', 'Read,Grep,Glob,Bash',
-      '--permission-mode', 'dontAsk', '--allowedTools', `Read,Grep,Glob,Bash(${GIT_RO_CMD}:*)`, ...dirs], cwd: root }
+      '--permission-mode', 'dontAsk', '--allowedTools', `Read,Grep,Glob,Bash(${ctx.gitRoCmd}:*)`, ...dirs], cwd: root }
   }
   const cmd = agent.replaceAll('{root}', quote(root)).replaceAll('{out}', quote(out))
   return { file: process.env.SHELL || '/bin/sh', argv: ['-c', cmd], cwd: root, out: agent.includes('{out}') ? out : undefined }
+}
+
+// Agents run in their own process groups: on Ctrl-C or SIGTERM the driver ends them before it exits.
+const ACTIVE = new Set()
+export function killAll(sig = 'SIGTERM') {
+  for (const c of ACTIVE) { try { process.kill(-c.pid, sig) } catch { try { c.kill(sig) } catch { /* gone */ } } }
 }
 
 // Runs one agent. Its own process group, so a timeout ends the whole tree: SIGTERM, then SIGKILL after 10 s; a
@@ -78,6 +102,7 @@ function commandFor(agent, root, out, extraDirs = []) {
 function runOnce(spec, prompt, timeoutMin) {
   return new Promise(res => {
     const child = spawn(spec.file, spec.argv, { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
+    ACTIVE.add(child)
     let stdout = '', stderr = '', settled = false, code = null
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
@@ -85,9 +110,13 @@ function runOnce(spec, prompt, timeoutMin) {
     const finish = () => {
       if (settled) return
       settled = true
+      ACTIVE.delete(child)
       clearTimeout(timer); clearTimeout(hard)
       killTree('SIGKILL')
-      const answer = spec.out && existsSync(spec.out) ? readFileSync(spec.out, 'utf8') : stdout
+      let answer = stdout
+      if (spec.out && existsSync(spec.out)) {
+        try { answer = readFileSync(spec.out, 'utf8') } catch (e) { answer = ''; stderr += '\ncannot read the answer file: ' + e.message; if (code === 0) code = -1 }
+      }
       res({ code, stdout: answer, stderr })
     }
     let hard
@@ -126,11 +155,12 @@ export function prepareLogDir(dir) {
   const st = lstatSync(dir)
   if (st.isSymbolicLink() || !st.isDirectory()) throw new Error('log folder ' + dir + ' is a link or not a folder')
   if (typeof process.getuid === 'function' && st.uid !== process.getuid()) throw new Error('log folder ' + dir + ' belongs to another user')
+  if ((st.mode & 0o077) !== 0) chmodSync(dir, 0o700)  // prompts and answers quote the code: owner only
 }
 
 function writeLog(path, text) {
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW || 0), 0o600)
-  try { writeSync(fd, text) } finally { closeSync(fd) }
+  try { fchmodSync(fd, 0o600); writeSync(fd, text) } finally { closeSync(fd) }
 }
 
 const schemaNote = schema => '\n\nAnswer with ONE JSON object only (no prose, no code fence) that matches this JSON Schema:\n' + JSON.stringify(schema)
@@ -184,6 +214,15 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
   if (args.taxonomy) args.taxonomy = copy(args.taxonomy, 0)
   if (Array.isArray(args.known)) args.known = args.known.map((f, i) => copy(f, i + 1))
   const extraDirs = [context]
+  // the claude preset's git helper, from a copy whose path has no space (the permission rule is a plain prefix)
+  const ctx = {}
+  if (agentName === 'claude') {
+    const helper = join(context, 'git-ro.mjs')
+    writeFileSync(helper, readFileSync(GIT_RO), { mode: 0o600 })
+    if (/\s/.test(helper)) throw new Error('the temporary folder path has a space: ' + helper + ' (set TMPDIR)')
+    ctx.gitRoCmd = 'node ' + helper
+  }
+  if (agentName === 'codex') ctx.codexOff = codexMcpOff(say)
   if (logDir) prepareLogDir(logDir)
   const limit = semaphore(jobs)
   let seq = 0
@@ -196,11 +235,11 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
     const started = Date.now()
     say(`  start ${label}`)
     stats.agents++
-    prompt = prompt + (PRESET_NOTE[agentName] || '')
+    prompt = prompt + presetNote(agentName, ctx.gitRoCmd)
     let full = prompt + (opts.schema ? schemaNote(opts.schema) : '')
     for (let attempt = 1; attempt <= 2; attempt++) {
       const out = join(scratch, file + '-' + attempt + '.txt')
-      const r = await runOnce(commandFor(agentName, root, out, extraDirs), full, timeout)
+      const r = await runOnce(commandFor(agentName, root, out, extraDirs, ctx), full, timeout)
       if (logDir) writeLog(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
       if (r.code !== 0) {
         say(`  FAIL  ${label}: exit ${r.code} ${r.stderr.trim().split('\n').slice(-1)[0] || ''}`)
@@ -234,9 +273,16 @@ if (process.argv[1] && isMain()) {
   const logDir = o.logDir || (o.out ? o.out.replace(/\.json$/, '') + '.agents' : mkdtempSync(join(tmpdir(), 'bug-hunt-agents-')))
   process.stderr.write(`bug-hunt: agent ${o.agent}, ${o.jobs} at a time, agent logs in ${logDir}\n`)
   const t0 = Date.now()
+  for (const [sig, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.on(sig, () => { process.stderr.write(`bug-hunt: ${sig}, stopping the agents\n`); killAll('SIGTERM'); setTimeout(() => { killAll('SIGKILL'); process.exit(code) }, 3000) })
+  }
   const { result, stats } = await hunt({ args, agent: o.agent, jobs: o.jobs, timeout: o.timeout, logDir })
   const text = JSON.stringify(result, null, 1)
   if (o.out) writeFileSync(o.out, text + '\n'); else process.stdout.write(text + '\n')
   process.stderr.write(`bug-hunt: ${stats.agents} agents (${stats.failed} without a usable answer), ${Math.round((Date.now() - t0) / 60000)} min` + (o.out ? `, result in ${o.out}` : '') + '\n')
-  process.exitCode = result && (result.started === false || result.error) ? 1 : 0  // no process.exit: let a piped stdout drain
+  // 1: did not start or no inventory; 3: no research unit gave a usable answer (no coverage, not a clean result)
+  const failed = !result || result.started === false || result.error
+  const noCoverage = result && !failed && result.researched === 0
+  if (noCoverage) process.stderr.write('bug-hunt: no researcher or sweep gave a usable answer: nothing was hunted\n')
+  process.exitCode = failed ? 1 : noCoverage ? 3 : 0  // no process.exit: let a piped stdout drain
 }

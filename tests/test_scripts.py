@@ -186,6 +186,27 @@ class IssuesTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+    def test_two_findings_on_one_line_and_severity_column(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            data = json.loads(json.loads(read(FIXTURE))["result"])
+            a, b = dict(data["confirmed"][0]), dict(data["confirmed"][2])
+            a.update(file="src/p.py", line=14, title="HIGH priority jobs starve normal jobs", severity="MEDIUM")
+            b.update(file="src/p.py", line=14, title="Page count drops the last page", severity="LOW")
+            data["confirmed"] = [a, b]
+            res = os.path.join(tmp, "result.json")
+            write(res, json.dumps(data))
+            rep = os.path.join(tmp, "report.md")
+            write(rep, "| X09-B02 | Page count drops the last page | LOW | logic | `src/p.py:14` | | 2/2 | |\n"
+                       "| X09-B01 | HIGH priority jobs starve normal jobs | MEDIUM | logic | `src/p.py:14` | | 2/2 | |\n")
+            script("issues.py", res, os.path.join(tmp, "issues"), "--report", rep, "--area", "X09")
+            self.assertIn("HIGH priority jobs", read(os.path.join(tmp, "issues", "X09-B01.md")))
+            self.assertIn("**Severity:** Medium", read(os.path.join(tmp, "issues", "X09-B01.md")))
+            self.assertIn("Page count drops", read(os.path.join(tmp, "issues", "X09-B02.md")))
+        finally:
+            shutil.rmtree(tmp)
+
+
 class UpstreamTest(Campaign):
     def make_repos(self):
         origin = os.path.join(self.tmp, "origin")

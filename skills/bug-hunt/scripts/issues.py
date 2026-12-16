@@ -71,14 +71,20 @@ def main():
                 m = re.match(r"^\| ([A-Z]\d{2}[a-z]?-B\d+|BUG-\d+) \|", row)
                 loc = re.search(r"`([^`]+\.\w+):(\d+)`", row)
                 if m and loc:
-                    sev = next((c.strip().split()[0] for c in row.split("|") if c.strip().split()[:1] and c.strip().split()[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW")), None)
-                    rows.append((m.group(1), loc.group(1), int(loc.group(2)), sev))
+                    cells = [c.strip() for c in row.split("|")]
+                    # | ID | Finding | Severity | ...: the title is cell 2, the severity the first word of cell 3
+                    words = cells[3].split() if len(cells) > 3 else []
+                    sev = words[0] if words and words[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else None
+                    rows.append((m.group(1), loc.group(1), int(loc.group(2)), sev, cells[2] if len(cells) > 2 else ""))
     used = set()
     for n, f in enumerate(data.get("confirmed", []), 1):
         # a row matches on the full path, or on the file name when the row gives only that
         cands = [r for r in rows if r[2] == f["line"] and r[0] not in used
                  and (r[1] == f["file"] or ("/" not in r[1] and r[1] == os.path.basename(f["file"])))]
         # an ID in result.json is authoritative (IDs are stable); the report gives an ID only to a finding without one
+        if len(cands) > 1:  # two findings on one line (distinct bugs): the title decides
+            title = str(f.get("title", "")).replace("|", "\\|").replace("\n", " ").strip()
+            cands = [r for r in cands if r[4] == title] or cands
         row = next((r for r in cands if r[0] == f.get("id")), None) or (cands[0] if len(cands) == 1 else None)
         if row and f.get("id") and row[0] != f["id"]:
             print(f"warning: report row {row[0]} cites {f['file']}:{f['line']}, which result.json gives {f['id']}: kept {f['id']}", file=sys.stderr)
