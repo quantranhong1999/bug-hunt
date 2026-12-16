@@ -38,7 +38,7 @@ function parseArgv(argv) {
     else if (k === '--agent') o.agent = v()
     else if (k === '--out') o.out = v()
     else if (k === '--jobs') o.jobs = Math.max(1, parseInt(v(), 10) || 1)
-    else if (k === '--timeout') o.timeout = Math.max(1, parseFloat(v()) || 30)
+    else if (k === '--timeout') o.timeout = Math.max(1, parseFloat(v()) || 30)  // minutes, at least 1
     else if (k === '--log-dir') o.logDir = v()
     else if (k === '--allow-mcp') o.allowMcp = true
     else if (k === '-h' || k === '--help') usage()
@@ -126,7 +126,7 @@ function runOnce(spec, prompt, timeoutMin) {
   return new Promise(res => {
     const child = spawn(spec.file, spec.argv, { cwd: spec.cwd, stdio: ['pipe', 'pipe', 'pipe'], detached: true })
     ACTIVE.add(child)
-    let stdout = '', stderr = '', settled = false, code = null
+    let stdout = '', stderr = '', settled = false, code = null, timedOut = false
     child.stdout.setEncoding('utf8')
     child.stderr.setEncoding('utf8')
     const killTree = sig => { try { process.kill(-child.pid, sig) } catch { try { child.kill(sig) } catch { /* gone */ } } }
@@ -137,6 +137,7 @@ function runOnce(spec, prompt, timeoutMin) {
       clearTimeout(timer); clearTimeout(hard)
       killTree('SIGKILL')
       for (const st of [child.stdin, child.stdout, child.stderr]) { try { st.destroy() } catch { /* closed */ } }
+      if (timedOut) code = -1  // an agent stopped at the deadline did not finish, whatever it printed or exited with
       let answer = stdout
       if (spec.out && existsSync(spec.out)) {
         try { answer = readFileSync(spec.out, 'utf8') } catch (e) { answer = ''; stderr += '\ncannot read the answer file: ' + e.message; if (code === 0) code = -1 }
@@ -146,6 +147,7 @@ function runOnce(spec, prompt, timeoutMin) {
     let hard
     const timer = setTimeout(() => {
       stderr += '\n[timeout]'
+      timedOut = true
       killTree('SIGTERM')
       hard = setTimeout(() => { if (code === null) code = -1; finish() }, 10_000)
     }, timeoutMin * 60_000)
@@ -265,7 +267,7 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
     const stats = { agents: 0, failed: 0 }
 
     const agent = (prompt, opts = {}) => limit(async () => {
-      if (CANCELLED) return null
+      if (CANCELLED) { stats.failed++; return null }
       const n = ++seq
       const label = opts.label || 'agent-' + n
       const file = String(n).padStart(3, '0') + '-' + label.replace(/[^\w.-]+/g, '_')
@@ -275,7 +277,7 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
       prompt = prompt + presetNote(agentName, ctx.gitRoCmd)
       let full = prompt + (opts.schema ? schemaNote(opts.schema) : '')
       for (let attempt = 1; attempt <= 2; attempt++) {
-        if (CANCELLED) return null
+        if (CANCELLED) { stats.failed++; return null }
         const out = join(scratch, file + '-' + attempt + '.txt')
         const r = await runOnce(commandFor(agentName, root, out, extraDirs, ctx), full, timeout)
         if (logDir) writeLog(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
@@ -314,12 +316,16 @@ if (process.argv[1] && isMain()) {
     process.on(sig, () => { process.stderr.write(`bug-hunt: ${sig}, stopping the agents\n`); killAll('SIGTERM'); setTimeout(() => { killAll('SIGKILL'); process.exit(code) }, 3000) })
   }
   const { result, stats } = await hunt({ args, agent: o.agent, jobs: o.jobs, timeout: o.timeout, logDir, allowMcp: !!o.allowMcp })
-  const text = JSON.stringify(result, null, 1)
-  if (o.out) writeFileSync(o.out, text + '\n'); else process.stdout.write(text + '\n')
-  process.stderr.write(`bug-hunt: ${stats.agents} agents (${stats.failed} without a usable answer), ${Math.round((Date.now() - t0) / 60000)} min` + (o.out ? `, result in ${o.out}` : '') + '\n')
-  // 1: did not start or no inventory; 3: no research unit gave a usable answer (no coverage, not a clean result)
-  const failed = !result || result.started === false || result.error
-  const noCoverage = result && !failed && result.researched === 0
-  if (noCoverage) process.stderr.write('bug-hunt: no component researcher gave a usable answer: the code was not reviewed\n')
-  process.exitCode = failed ? 1 : noCoverage ? 3 : 0  // no process.exit: let a piped stdout drain
+  if (CANCELLED) {  // a cut-short hunt is not a result: keep any earlier --out file as it is (the signal handler exits)
+    process.stderr.write('bug-hunt: cancelled, no result written\n')
+  } else {
+    const text = JSON.stringify(result, null, 1)
+    if (o.out) writeFileSync(o.out, text + '\n'); else process.stdout.write(text + '\n')
+    process.stderr.write(`bug-hunt: ${stats.agents} agents (${stats.failed} without a usable answer), ${Math.round((Date.now() - t0) / 60000)} min` + (o.out ? `, result in ${o.out}` : '') + '\n')
+    // 1: did not start or no inventory; 3: no research unit gave a usable answer (no coverage, not a clean result)
+    const failed = !result || result.started === false || result.error
+    const noCoverage = result && !failed && result.researched === 0
+    if (noCoverage) process.stderr.write('bug-hunt: no component researcher gave a usable answer: the code was not reviewed\n')
+    process.exitCode = failed ? 1 : noCoverage ? 3 : 0  // no process.exit: let a piped stdout drain
+  }
 }

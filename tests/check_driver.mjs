@@ -1,6 +1,6 @@
 // Runs scripts/hunt.mjs with a fake command-line agent (tests/fake_agent.mjs). Run: node tests/check_driver.mjs
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
@@ -113,6 +113,25 @@ EOF2
   const stuck = await hunt({ args, agent: '(sleep 600 &); sleep 600', jobs: 1, timeout: 0.05, log: quiet })
   assert.equal(stuck.result.error, 'inventory returned no component')
   assert.ok(Date.now() - t1 < 40_000, 'the stuck agent was killed')
+
+  // timeout: an agent that answers on SIGTERM and exits 0 still failed (it did not finish)
+  const graceful = join(tmp, 'graceful.sh')
+  writeFileSync(graceful, `cat >/dev/null; trap 'echo "{\\"components\\":[{\\"name\\":\\"a\\",\\"paths\\":[\\"src\\"],\\"brief\\":\\"b\\"}]}"; exit 0' TERM; sleep 600 & wait\n`)
+  const late = await hunt({ args, agent: `sh ${JSON.stringify(graceful)}`, jobs: 1, timeout: 0.02, log: quiet })
+  assert.equal(late.result.error, 'inventory returned no component')
+
+  // Ctrl-C: agents stopped, no result written, an earlier --out file kept
+  const slow = join(tmp, 'slow.sh')
+  writeFileSync(slow, `p=$(cat); case "$p" in "You plan"*) node ${JSON.stringify(fake)} <<EOF2\n$p\nEOF2\n;; *) sleep 600;; esac\n`)
+  const keep = join(tmp, 'keep.json')
+  writeFileSync(keep, '{"earlier": true}\n')
+  const cut = spawn(process.execPath, [driver, '--args', argsFile0, '--agent', `sh ${JSON.stringify(slow)}`, '--out', keep], { stdio: ['ignore', 'ignore', 'pipe'] })
+  let cutErr = ''
+  cut.stderr.on('data', d => { cutErr += d; if (/start research/.test(cutErr) && !cut.sent) { cut.sent = true; cut.kill('SIGINT') } })
+  const cutCode = await new Promise(r => cut.on('exit', c => r(c)))
+  assert.equal(cutCode, 130, cutErr)
+  assert.match(cutErr, /cancelled, no result written/)
+  assert.equal(readFileSync(keep, 'utf8'), '{"earlier": true}\n')
 
   // git-ro: read-only git for the claude preset
   for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', 'src/a.txt'], ['log', '--', 'tests'], ['log', 'HEAD~3..HEAD'], ['diff', 'main...topic'], ['log', '-SOrderStore'], ['grep', '-eOrder', 'x']]) {

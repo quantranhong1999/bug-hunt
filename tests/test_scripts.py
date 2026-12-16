@@ -80,6 +80,17 @@ class AreaTest(Campaign):
         self.assertIn("not reviewed", r.stderr)
         self.assertEqual(self.plan(), before)
 
+    def test_failed_run_refused(self):
+        bad = os.path.join(self.tmp, "failed.json")
+        before = self.plan()
+        for result in ({"started": True, "error": "inventory returned no component"}, {"started": False, "reason": "x"}):
+            write(bad, json.dumps(result))
+            r = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "area.py"), bad, self.camp, "X01", "orders"],
+                               capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, result)
+            self.assertIn("did not complete", r.stderr)
+        self.assertEqual(self.plan(), before)
+
     def test_tracker_row_index_and_log(self):
         self.area()
         plan = self.plan()
