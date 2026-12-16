@@ -1,0 +1,69 @@
+# Bug-hunt campaign: a whole code base, area by area
+
+Use this when the target is bigger than one run: a whole repository, or several modules (more than about 600 production files, or more than 10 components on high effort). One area = one workflow run.
+
+## Phases
+
+| Phase | When | What | Output |
+|---|---|---|---|
+| 1. Plan | once | area split, Upstream line, issue-tracker snapshots, cost per area | `plan.md`, `known-*-issues.md` |
+| 2. Hunt & check | per area | refresh snapshots, run, `area.py`, spot-check CRITICAL/HIGH, `upstream.py` on every finding with a verdict each, report the area in the transcript | `areas/<AREA>-<name>/`, tracker row `checked` |
+| 3. File | only when the user names findings ("file J03-B01") | fresh upstream re-check of that finding at the current upstream tip (a fixed or reported one is not filed), line numbers updated, the issue draft read once more, the target repository confirmed, then file one issue per finding | issue link in the findings index (`filed #n`) |
+| 4. Rescan | later, on request | per area: re-verify each `open` finding at the new tip (still there? `gone at <sha>`), then hunt only the diff since the area's commit (`mode: diff`), new IDs continue the area's numbers | tracker rows and log updated |
+
+The snapshot and the upstream check stay in phase 2: the snapshot is an input of the hunt (agents grep it, so known bugs are not found again), and checking each area right away keeps the per-area counts net of known bugs. Phase 3 repeats the check because upstream moves between hunting and filing.
+
+## IDs
+
+- Area codes: one letter for the code base plus two digits, `J01`, `T03` (`J07a`/`J07b` for a split area).
+- **Reuse an existing area split** for the same code base: a Claude Security campaign tracker (`plans/*-security-audit/plan.md`, areas table) or an earlier bug-hunt campaign. Same codes, same paths. A bug `T03-B04` and a security finding `T03-F4` then point at the same area, and the security tracker's per-area notes (known findings, by-design exclusions, what ships) feed the run's `known` and `context`.
+- Without one, make the split as the security wrapper does (`claude-security-wrapper/references/phase-1-plan.md` §2–3): production code only, every production file in exactly one area, about 600 files at most per area, most used first.
+- Findings: `<AREA>-B<nn>` (`T03-B01`), two digits, numbered in the report's order (severity, then file). The `B` keeps them apart from security `F` IDs.
+- **Stable:** an ID never changes once in a tracker or an issue. A later run on the same area (another sub-path, a rescan) continues the numbers. A finding a later run drops stays listed, marked `gone at <sha>`.
+- A single run outside a campaign still takes an area code: the code of the area holding its paths when a split exists, else an ad-hoc one (`X01`) noted in the report header.
+
+## Campaign folder
+
+`plans/<YYYYMMDD>-bug-hunt-<project>/` in the main checkout, never only in a worktree (a campaign outlives sessions); symlink it into the worktree's `plans/`:
+
+```
+plan.md                    tracker
+areas/<AREA>-<name>/       one per run: report.md, result.json, issues/<AREA>-Bnn.md, prove/ (rare)
+```
+
+Tracker `plan.md`:
+- Header: repository, branch, where the area split comes from, effort per area, the `known` lists and the `context` notes every run gets (so any session can relaunch an area), the cost model, and **Upstream**: where fixes may already exist (upstream branch to compare, maintainers whose open PRs count, issue tracker). Ask the user for Upstream once when planning, if the repository does not show it (a fork's parent, `CONTRIBUTING`, earlier trackers).
+- Areas table: `| Area | Paths | Files | Status | Commit | Effort | Confirmed (C/H/M/L) | Agents / tokens |`. Status: `planned → hunted → checked` (spot-checked, upstream-deduped, issue drafts written) `→ filed` (some or all issues filed by the user).
+- Findings index: `| ID | Title | Severity | File:line | Status |`, Status `open`, `filed #<n>`, `fixed <sha>`, `in PR #<n>`, `rejected on review`, `gone at <sha>`.
+- Coverage gaps: tests, fixtures, docs left out, and each run's `notReached`, one line each.
+- Log: one line per run (date, area, commit, result).
+
+## Running it
+
+- Planning writes the campaign folder and `plan.md` right away (no agents, nothing run): areas table with files, lines, lines added in the last 60 days and the cost estimate per area, all `planned`. A later session continues from it. Then show the area list and the estimated cost in the transcript, and stop unless the user asked to run.
+- Cost per area, medium: about 1.2M tokens plus 0.12M per thousand production lines, capped near 5M (6 researchers); high about 1.6×. Recalibrate in the tracker after the first runs. Over about 25k lines per area at medium, say that coverage thins (unread files) and offer high.
+- Run areas one at a time, or two at once when the user asks: each is its own Workflow call (background). Before each launch read the plan usage (`get_usage`) and stop launching at the user's ceiling.
+- After each run: `python3 -I ~/.claude/skills/bug-hunt/scripts/area.py <task output file> <campaign> <AREA> <name> --commit <sha> --repo-url <url> --usage "<agents> agents / <tokens> / <min> min" --root <repo>` writes `areas/<AREA>-<name>/` (result.json, report skeleton, issue drafts with stable IDs) and updates the tracker (row `hunted`, findings index, coverage gap line, log). Then spot-check CRITICAL/HIGH, and check **every** finding, Low included, against upstream: `python3 -I ~/.claude/skills/bug-hunt/scripts/upstream.py <area dir> --root <repo> --commit <sha> --branch <upstream branch> --prs <repo>:<maintainer> --issues <issue repos>` lists candidates (commits touching the file since the commit, maintainers' open PRs touching it, issues naming the class); read each candidate and write a verdict in the report's Upstream column (`fixed upstream <sha>`, `in PR #n`, `reported #n`, `dup of <ID>`, `no match` with any related item). Findings `area.py` flags as possible cross-area duplicates get `dup of <ID>` or a note why not; pairs it flags as possible same-area overlaps (same file, within 10 lines: the run's dedupe misses some same-root-cause pairs) get `overlaps <ID> (same root cause, fix together)` when one fix covers both. Set the row to `checked`, and report the area in the transcript right away, even in autonomous mode: how many confirmed by severity, the cost, and the 3–5 most notable bugs (every High/Critical, then the Mediums that matter most), one line each with the ID.
+- When the project tracks bugs in an issue tracker, snapshot it as a known file in the campaign folder (`known-<tracker>-issues.md`: number, state, title; e.g. `gh issue list --state all --limit 5000 --json number,state,title`), refresh it before each launch, and pass it in `known`: agents only grep it. At the upstream step, search the tracker for each finding's class too.
+- Between areas, add every confirmed finding so far (title + file:line) to the next run's `known` file, so cross-area duplicates (shared helpers) are not reported twice.
+- Continue from the tracker: the next `planned` area.
+
+## Autonomous mode
+
+When the user hands the campaign over ("be autonomous", "run it until X"), run without asking anything until the stop condition:
+- Stop condition: the user's (e.g. a weekly-limit ceiling, a number of areas, a date); default, the plan usage at 80% of any weekly window. Read `get_usage` before each launch and launch only while usage is under the ceiling; areas already running are left to finish, even past it. When `get_usage` is unavailable, wait a minute and read once more; with no reading, launch nothing.
+- Recalibrate the per-area estimate from each finished area (its usage delta).
+- Concurrency: the user's (e.g. two areas at once), default one. Launch the next area as soon as one finishes, in the tracker's order.
+- Decide what you would otherwise ask, and write the decision in the area report and the tracker log: severity changes after a spot-check, duplicates across areas (keep the first ID, mark the other `dup of <ID>`), a finding the upstream already fixed (`fixed upstream <sha>`), an area to split or run at `high` because its `notReached` list is long (log it as a follow-up, do not rerun unasked).
+- Failures: a run that errors or returns nothing is resumed once (`resumeFromRunId`); if it fails again, set the row to `failed: <reason>` and go on with the next area.
+- Never file issues, open PRs, push, or prove findings in autonomous mode: those stay the user's call. Write the issue drafts only.
+- Context: keep the transcript short per area (the table and the High/Critical lines); everything else goes to the files. Compaction may happen mid-campaign: the tracker is the state, so resume from it.
+- At the stop: a summary in the transcript (areas done, findings by severity, the most serious ones, usage left, what is next) and the same in the tracker log.
+
+## File (phase 3)
+
+Only on the user's ask, naming the findings; approval for one is not approval for the next.
+1. Fresh check: fetch the upstream branch, rerun `upstream.py` for the finding, search the target tracker for its class and symptom. Fixed or already reported: mark it in the index, do not file.
+2. Re-read the cited code at the current tip; update file:line in the draft if the code moved; if the bug is gone, mark `gone at <sha>`.
+3. Target: the tracker the user names, else the one the campaign's Upstream line names; ask when unsure (a fork's bug may belong upstream).
+4. File the draft as written (title, body); add labels only if the user asked. Record `filed #n` in the findings index and the log.
