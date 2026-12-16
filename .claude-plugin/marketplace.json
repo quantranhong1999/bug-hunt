@@ -4,13 +4,13 @@
     "name": "Quan Tran"
   },
   "metadata": {
-    "description": "Multi-agent correctness bug hunting for Claude Code."
+    "description": "Multi-agent correctness bug hunting, for Claude Code, Codex and any coding agent."
   },
   "plugins": [
     {
       "name": "bug-hunt",
       "source": "./",
-      "description": "Find real correctness bugs in a codebase with a team of Claude agents and an adversarial review panel."
+      "description": "Find real correctness bugs in a codebase with a team of AI agents and an adversarial review panel."
     }
   ]
 }
