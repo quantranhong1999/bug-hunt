@@ -26,8 +26,10 @@ async function dryRun(effort, verdictFor) {
       return { shared: 'demo', skipped: [], components: [{ name: 'a', paths: ['src/a'], brief: 'b' }, { name: 'b', paths: ['src/b'], brief: 'b' }] }
     }
     if (opts.label === 'research:a') {
-      // B duplicates A (same file, category, within 10 lines): dedupe keeps one
-      return { findings: [finding('real bug', 'src/a/A.java', 10, 'HIGH'), finding('twin of real bug', 'src/a/A.java', 14)], leads: [], filesRead: [], notReached: [] }
+      // the twin (same file and category, 2 lines away, similar title) is merged into the real bug
+      return { findings: [finding('real bug', 'src/a/A.java', 10, 'HIGH'), finding('twin of real bug', 'src/a/A.java', 12),
+        // different bugs on one line: never merged
+        finding('page count divides by zero for size zero', 'src/a/A.java', 40), finding('page count drops the last partial page', 'src/a/A.java', 40)], leads: [], filesRead: [], notReached: [] }
     }
     if (opts.label === 'research:b') {
       return { findings: [finding('weak bug', 'src/b/B.java', 5), finding('split bug', 'src/b/B.java', 50, 'LOW', 'errors')], leads: ['security: x'], filesRead: [], notReached: ['src/b/old'] }
@@ -62,7 +64,8 @@ const fp = { present: 'YES', ships: 'YES', triggered: 'NO a:2', wrong: 'YES', ve
   assert.deepEqual(result.confirmed.map(f => f.title), ['real bug', 'split bug'])
   assert.equal(result.confirmed[0].severity, 'MEDIUM', 'the lowest TRUE_POSITIVE severity wins')
   assert.deepEqual(result.confirmed[0].alsoFoundBy, ['research:a'], 'the twin was merged')
-  assert.deepEqual(result.rejected.map(f => f.title), ['weak bug'])
+  assert.equal(result.confirmed[0].twins[0].title, 'twin of real bug', 'the merged twin is kept in full')
+  assert.deepEqual(result.rejected.map(f => f.title).sort(), ['page count divides by zero for size zero', 'page count drops the last partial page', 'weak bug'])
   assert.deepEqual(result.leads, ['research:b: security: x'])
   assert.deepEqual(result.notReached, ['research:b: src/b/old'])
 }
@@ -72,7 +75,7 @@ const fp = { present: 'YES', ships: 'YES', triggered: 'NO a:2', wrong: 'YES', ve
   const { result, labels } = await dryRun('low', title => (title === 'weak bug' ? fp : tp()))
   assert.ok(!labels.includes('sweep:parity'))
   assert.ok(labels.every(l => !l.startsWith('panel:') || l.startsWith('panel:all:')))
-  assert.equal(result.confirmed.length, 2)
+  assert.equal(result.confirmed.length, 4)
 }
 
 // a missing verdict leaves the candidate unverified, not rejected

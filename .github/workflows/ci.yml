@@ -21,5 +21,7 @@ jobs:
         run: python3 -m unittest discover -s tests -v
       - name: Workflow dry run
         run: node tests/check_workflow.mjs
+      - name: Driver with a fake agent
+        run: node tests/check_driver.mjs
       - name: Manifests are valid JSON
         run: python3 -c "import json; [json.load(open(f)) for f in ('.claude-plugin/plugin.json', '.claude-plugin/marketplace.json')]"

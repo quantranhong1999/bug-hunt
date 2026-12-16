@@ -1,13 +1,13 @@
 {
   "name": "bug-hunt",
-  "description": "Find real correctness bugs in a codebase with a team of Claude agents: one researcher per component, sweeps over past fixes and sibling implementations, then an adversarial panel that tries to disprove every finding. Writes ready-to-file issue drafts.",
+  "description": "Find real correctness bugs in a codebase with a team of AI agents (Claude Code, Codex or any CLI agent): one researcher per component, sweeps over past fixes and sibling implementations, then an adversarial panel that tries to disprove every finding. Writes ready-to-file issue drafts.",
   "version": "0.1.0",
   "author": {
     "name": "Quan Tran",
     "url": "https://github.com/quantranhong1999"
   },
-  "homepage": "https://github.com/quantranhong1999/claude-bug-hunt",
-  "repository": "https://github.com/quantranhong1999/claude-bug-hunt",
+  "homepage": "https://github.com/quantranhong1999/bug-hunt",
+  "repository": "https://github.com/quantranhong1999/bug-hunt",
   "license": "Apache-2.0",
-  "keywords": ["bugs", "code-audit", "correctness", "static-analysis", "agents", "workflow", "regressions"]
+  "keywords": ["bugs", "code-audit", "correctness", "static-analysis", "agents", "workflow", "regressions", "codex", "agent-skills"]
 }

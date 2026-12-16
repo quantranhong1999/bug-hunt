@@ -1,13 +1,15 @@
 ---
 name: bug-hunt
-description: Hunt correctness bugs (wrong results, data loss or corruption, races, leaks, broken error handling, contract and upgrade breaks, performance cliffs) across a codebase, a module, or the code changed since a commit - inventory, one researcher per component, sweeps over past fixes and sibling implementations, then an adversarial panel whose votes are tallied in code. Use when the user asks to hunt, find or sweep for bugs in a codebase or an area (not a single PR diff, which a code review covers), to look for regressions since a release or commit, to run or continue a bug-hunt campaign, or to re-run a bug hunt. Security vulnerabilities are out of scope.
+description: Hunt correctness bugs with a team of agents (wrong results, data loss or corruption, races, leaks, broken error handling, contract and upgrade breaks, performance cliffs) across a codebase, a module, or the code changed since a commit - inventory, one researcher per component, sweeps over past fixes and sibling implementations, then an adversarial panel whose votes are tallied in code. Use when the user asks to hunt, find or sweep for bugs in a codebase or an area (not a single PR diff, which a code review covers), to look for regressions since a release or commit, to run or continue a bug-hunt campaign, or to re-run a bug hunt. Security vulnerabilities are out of scope.
 ---
 
 # Bug hunt
 
-`<skill>` below is this skill's base directory: the folder this file was loaded from (Claude Code names it when the skill loads; a personal install is `~/.claude/skills/bug-hunt`). Use its absolute path in every command.
+`<skill>` below is this skill's base directory: the folder this file was loaded from (Claude Code names it when the skill loads; personal installs are `~/.claude/skills/bug-hunt` for Claude Code and `~/.codex/skills/bug-hunt` for Codex). Use its absolute path in every command.
 
-The user typing `/bug-hunt`, or asking in their own words for a bug hunt with agents or a workflow, is the opt-in to run its Workflow (several agents; see Cost). When the skill was only matched by topic, settle the target, state the effort and expected agent count, and ask before step 3. When the user asks for autonomy ("be autonomous", "run the campaign until ..."), ask nothing more: infer the target, decide and log the judgment calls, and follow `<skill>/references/campaign.md` "Autonomous mode".
+The skill works with any coding agent that can read files and run commands. The hunt itself is one script, `<skill>/workflow/bug-hunt.js`, run either by Claude Code's Workflow tool or by `<skill>/scripts/hunt.mjs` with a command-line agent (Codex, `claude -p`, or another) as the researchers and voters (step 3).
+
+The user typing the skill's command (`/bug-hunt`; `/bug-hunt:bug-hunt` as a Claude Code plugin), or asking in their own words for a bug hunt with agents or a workflow, is the opt-in to run the hunt (several agents; see Cost). When the skill was only matched by topic, settle the target, state the effort and expected agent count, and ask before step 3. When the user asks for autonomy ("be autonomous", "run the campaign until ..."), ask nothing more: infer the target, decide and log the judgment calls, and follow `<skill>/references/campaign.md` "Autonomous mode".
 
 The skill is project-neutral: everything specific to a code base (areas, build commands, by-design behaviour, upstream sources) lives in the run's arguments and the campaign tracker, taken from the user, the repository and memory.
 
@@ -31,9 +33,9 @@ From `root`, run read-only git and listing commands:
 - `codebase`: count source files per top-level directory of the paths to judge the size.
 - Check the checkout is at the commit the user means (for "latest", fetch and compare with the upstream branch; a submodule at the commit its parent pins).
 
-## 3. Run the workflow
+## 3. Run the hunt
 
-Read `<skill>/workflow/bug-hunt.js` whole and pass its text as Workflow's `script` (a `scriptPath` outside the session's folders is refused), with `args` as a JSON object (not a string). For a later run in the same session, copy the skill's script over the script file the first run returned and pass that `scriptPath`:
+The arguments, as a JSON object:
 
 ```json
 {"root": "...", "mode": "diff", "paths": ["..."], "base": "<sha>", "changedFiles": ["..."],
@@ -41,15 +43,22 @@ Read `<skill>/workflow/bug-hunt.js` whole and pass its text as Workflow's `scrip
  "taxonomy": "<absolute path of <skill>/references/taxonomy.md>"}
 ```
 
-It runs in the background; tell the user in one line what started and wait for its notification. Do not poll.
+Pick the way your agent supports, in this order:
+
+- **Workflow tool** (Claude Code): read `<skill>/workflow/bug-hunt.js` whole and pass its text as Workflow's `script` (a `scriptPath` outside the session's folders is refused), with the arguments as `args` (a JSON object, not a string). For a later run in the same session, copy the skill's script over the script file the first run returned and pass that `scriptPath`. It runs in the background: wait for its notification, do not poll.
+- **Driver** (Codex, or any agent without a Workflow tool): write the arguments to `args.json` in the run folder (step 4) and run, in the background where you can (a run takes 15–40 minutes):
+  `node <skill>/scripts/hunt.mjs --args args.json --agent <codex|claude|"command"> --out result.json`
+  `--agent` names the command-line agent that does the research and voting: `codex` (`codex exec`, read-only sandbox), `claude` (`claude -p`, read-only tools), or any shell command that reads a prompt on stdin and answers on stdout (or in `{out}`). Prefer the agent you are. `--jobs` (default 4) sets how many run at once. Each agent's prompt and answer are kept in `result.agents/`. Needs Node 18+.
+
+Tell the user in one line what started, with the effort, the agent count and the token range (see Cost).
 
 ## 4. Check, then write the report
 
-The workflow returns `confirmed`, `rejected`, `unverified`, `leads`, `notReached`, `lost`, `components`, `skipped`, `mode`.
+The workflow returns `confirmed`, `rejected`, `unverified`, `leads`, `notReached`, `lost`, `components`, `skipped`, `mode`. A candidate the dedupe merged into another (same file, category and nearby line, similar title) is kept in full under that finding's `twins`: read them, as a twin can be a different bug the merge hid.
 
 1. **Spot-check** every CRITICAL and HIGH confirmed finding yourself: open the cited lines and the deciding guard. Downgrade or drop with a one-line reason; the panel is a filter, not proof.
 2. **Dedupe against upstream**: for each confirmed finding, look for a later fix on the upstream branch and in open PRs (`git log <head>..<upstream> -- <file>`, `gh pr list --search <file or symbol>`). Mark it `fixed upstream <sha>` or `in PR #n`.
-3. **Write** `report.md` in a run folder: the repository's `plans/<YYYYMMDD>-bug-hunt-<area>/` when it has a `plans/` habit, else the session's scratchpad. From a git worktree, use the main checkout's `plans/` (it outlives the worktree) and symlink the folder back into the worktree's `plans/`. Also save the raw result as `result.json` next to it. Report layout:
+3. **Write** `report.md` in a run folder: the repository's `plans/<YYYYMMDD>-bug-hunt-<area>/` when it has a `plans/` habit, else a temporary folder outside the repository (your session's scratch folder if it has one). From a git worktree, use the main checkout's `plans/` (it outlives the worktree) and symlink the folder back into the worktree's `plans/`. Also save the raw result as `result.json` next to it. Report layout:
    - Header: target, commit(s), mode, effort, components, what was skipped and what was not reached (no silent gaps).
    - A table of every confirmed finding: ID (`<AREA>-B01`..., stable once written, see `campaign.md`), title, severity, category, file:line, since, upstream mark, panel votes (e.g. `2/2`, `2/3`).
    - Per finding: trigger, consequence, contract, fix direction, where the failing test goes.
@@ -71,7 +80,7 @@ Runs never prove anything: the workflow has no prove phase, and the panel plus t
 | medium | ≤6 | past fixes, sibling parity | 2 lenses + GUARD on splits | ~15–25 |
 | high | ≤10 | + gap-fill of unread files | 3 lenses on every candidate | ~25–45 |
 
-Tokens are the real cost. Measured: `low` on a 556-line diff, 7 agents, about 1.1M subagent tokens in 12 minutes; `medium` on one area of a large Java code base (up to ~600 production files), about 3M tokens in 17–28 minutes. `low` has a single panel voter, so it confirms more weak findings; use it for small diffs and trials, `medium` for real runs. Say the effort, the expected agent count and that order of tokens when you start. A session size guideline below that number is the user's to raise; offer `low` or a narrower `paths` instead.
+Tokens are the real cost. Measured with Claude models (other agents differ): `low` on a 556-line diff, 7 agents, about 1.1M subagent tokens in 12 minutes; `medium` on one area of a large Java code base (up to ~600 production files), about 3M tokens in 17–28 minutes. `low` has a single panel voter, so it confirms more weak findings; use it for small diffs and trials, `medium` for real runs. Say the effort, the expected agent count and that order of tokens when you start. A session size guideline below that number is the user's to raise; offer `low` or a narrower `paths` instead.
 
 ## Rules
 

@@ -4,7 +4,7 @@
 
 Never part of a run and never offered by default: the panel and the issue draft's reproduction steps are the normal end. Prove only the findings the user names ("prove T03-B01"), one at a time: builds share the dependency cache, Docker and disk.
 
-Run one agent per finding (Agent tool, `general-purpose`), in the background, with this brief filled in. Watch long builds with a stall watchdog (no file change in the scratch folder for 15 minutes; on macOS use `find -mmin -15`).
+Run one agent per finding with this brief filled in: a background subagent when your agent has them (Claude Code: Agent tool, `general-purpose`), else a headless run of a coding agent (`codex exec`, `claude -p`) with the brief as its prompt and write access limited to the scratch folder, else follow the brief yourself. Watch long builds with a stall watchdog (no file change in the scratch folder for 15 minutes; on macOS use `find -mmin -15`).
 
 ```
 You prove or disprove one bug finding by writing ONE failing test in the project's own test suite. You may build and run tests, in a throwaway worktree only.

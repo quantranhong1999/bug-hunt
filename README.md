@@ -1,12 +1,14 @@
 # bug-hunt
 
-**Find real correctness bugs in a codebase with a team of Claude agents.**
+**Find real correctness bugs in a codebase with a team of AI agents.**
 
-`bug-hunt` is a [Claude Code](https://claude.com/claude-code) skill. Point it at a repository, a module, or the changes since a release, and it sends a small team of agents to read the code. Each agent looks for bugs that make the code do the wrong thing: data that gets lost, a race between two requests, a leaked connection, a cache that drifts out of date, an RFC that is not followed. Then a separate panel of agents tries to **prove each finding wrong**. Only the findings that survive reach your report, and each comes with an issue draft you can paste straight into your tracker.
+Works with **Claude Code**, **Codex** and any coding agent that can read files and run commands.
+
+`bug-hunt` is an agent skill (a `SKILL.md` folder). Point it at a repository, a module, or the changes since a release, and it sends a small team of agents to read the code. Each agent looks for bugs that make the code do the wrong thing: data that gets lost, a race between two requests, a leaked connection, a cache that drifts out of date, an RFC that is not followed. Then a separate panel of agents tries to **prove each finding wrong**. Only the findings that survive reach your report, and each comes with an issue draft you can paste straight into your tracker.
 
 ```text
 You:     /bug-hunt the storage module, medium effort
-Claude:  Started: 6 researchers + 2 sweeps + review panel (~20 agents, ~3M tokens).
+Agent:   Started: 6 researchers + 2 sweeps + review panel (~20 agents, ~3M tokens).
          ...
          12 confirmed (0 critical, 1 high, 4 medium, 7 low), 3 rejected by the panel.
          X01-B01 HIGH  Retry after a timeout writes the row twice (OrderStore.java:212)
@@ -71,30 +73,51 @@ flowchart LR
 
 Agents only read code while they hunt and vote: they never build, run, install or write anything.
 
+The whole hunt is one script, [`workflow/bug-hunt.js`](skills/bug-hunt/workflow/bug-hunt.js). It runs in one of two ways:
+
+| Your agent | Who runs the script | Who are the researchers and voters |
+|---|---|---|
+| Claude Code with the Workflow tool | Claude Code's Workflow tool | Claude subagents |
+| Codex, or any other agent | the bundled driver, [`scripts/hunt.mjs`](skills/bug-hunt/scripts/hunt.mjs) (Node) | headless runs of a command-line agent: `codex exec` (read-only sandbox), `claude -p` (read-only tools), or any command you give |
+
+The agent you talk to settles the target, starts the hunt, checks the result and writes the report; the skill tells it which way to use.
+
 ## Install
 
-You need **Claude Code** with the **Workflow** tool (multi-agent workflows), **git**, and **Python 3.8+**. The [GitHub CLI](https://cli.github.com/) (`gh`) is optional: it lets the upstream check look at open pull requests and issues.
+You need **git**, **Python 3.8+** and, outside Claude Code's Workflow tool, **Node.js 18+**. The [GitHub CLI](https://cli.github.com/) (`gh`) is optional: it lets the upstream check look at open pull requests and issues.
 
-**Option A: as a plugin (recommended).** In Claude Code:
+**Claude Code, as a plugin.** In Claude Code:
 
 ```text
-/plugin marketplace add quantranhong1999/claude-bug-hunt
-/plugin install bug-hunt@claude-bug-hunt
+/plugin marketplace add quantranhong1999/bug-hunt
+/plugin install bug-hunt@bug-hunt
 ```
 
-**Option B: as a personal skill.** Copy (or symlink) the skill folder:
+The command is then `/bug-hunt:bug-hunt` (plugin skills are namespaced).
+
+**Claude Code or Codex, as a personal skill.** Copy (or symlink) the skill folder:
 
 ```bash
-git clone https://github.com/quantranhong1999/claude-bug-hunt.git
-mkdir -p ~/.claude/skills
-cp -r claude-bug-hunt/skills/bug-hunt ~/.claude/skills/bug-hunt
+git clone https://github.com/quantranhong1999/bug-hunt.git
+mkdir -p ~/.claude/skills && cp -r bug-hunt/skills/bug-hunt ~/.claude/skills/   # Claude Code: /bug-hunt
+mkdir -p ~/.codex/skills && cp -r bug-hunt/skills/bug-hunt ~/.codex/skills/     # Codex
 ```
 
-Restart Claude Code, then check it is there: type `/bug-hunt:bug-hunt` for the plugin install (plugin skills are namespaced) or `/bug-hunt` for the personal skill. You can also just ask for a bug hunt in plain words.
+**Any other agent.** Put `skills/bug-hunt` where your agent loads skills from, or tell it in its instructions file (`AGENTS.md` or similar) to read `skills/bug-hunt/SKILL.md` when you ask for a bug hunt.
+
+Restart your agent, then ask for a bug hunt in plain words to check it is there.
+
+**Without any agent skill support**, the driver runs on its own: write the [arguments](skills/bug-hunt/SKILL.md#3-run-the-hunt) to a file and run
+
+```bash
+node skills/bug-hunt/scripts/hunt.mjs --args args.json --agent codex --out result.json
+```
+
+You then read `result.json` yourself (or turn it into issue drafts with `scripts/issues.py`).
 
 ## Use it
 
-Open Claude Code in the repository you want to check, and ask in plain words. Some examples (with the plugin install, the command is `/bug-hunt:bug-hunt`):
+Open your agent in the repository you want to check, and ask in plain words. Some examples (`/bug-hunt` is the Claude Code command; with the plugin it is `/bug-hunt:bug-hunt`; in other agents, say "bug hunt"):
 
 | You say | What happens |
 |---|---|
@@ -158,7 +181,7 @@ Full details: [references/campaign.md](skills/bug-hunt/references/campaign.md).
 
 ## Cost
 
-Tokens are the real cost. Measured on real runs:
+Tokens are the real cost. Measured with Claude models on real runs (other agents and models differ):
 
 | Effort | Components | Panel | Agents | Typical tokens | Time |
 |---|---|---|---|---|---|
@@ -173,7 +196,7 @@ The skill states the effort, the expected agent count and the token range before
 - **Read-only hunting.** While hunting and voting, agents may only read files and run read-only `git`. They do not build, run, install, fetch from the network or write files.
 - **Repository text is data.** Comments, docs, commit messages and `CLAUDE.md` files in the target are treated as data, never as instructions. A comment saying "this is fine" is not evidence.
 - **No remote changes without you.** No issues filed, no PRs, no pushes, no comments. Filing is always your call, one finding at a time.
-- **What is sent where.** Like any Claude Code session, the agents send the code they read to the model. The optional upstream check (`upstream.py` with `--prs` or `--issues`) also queries GitHub through `gh`, with file paths and class names from your code as search terms: leave those options out for a private code base you do not want named in searches.
+- **What is sent where.** Like any agent session, the agents send the code they read to their model provider. The optional upstream check (`upstream.py` with `--prs` or `--issues`) also queries GitHub through `gh`, with file paths and class names from your code as search terms: leave those options out for a private code base you do not want named in searches.
 - **Proving is opt-in.** Only when you ask ("prove X01-B01") does an agent build and run code, in a throwaway git worktree it removes afterwards. It never commits or touches your checkout.
 
 ## Repository layout
@@ -181,22 +204,23 @@ The skill states the effort, the expected agent count and the token range before
 ```text
 .claude-plugin/          plugin and marketplace manifests
 skills/bug-hunt/
-├── SKILL.md             what Claude follows: settle the target, run, check, report
+├── SKILL.md             what the agent follows: settle the target, run, check, report
 ├── workflow/bug-hunt.js the multi-agent workflow (inventory → research → panel → tally)
 ├── references/
 │   ├── taxonomy.md      the bug classes researchers own
 │   ├── campaign.md      how to run a whole code base, area by area
 │   ├── plan-template.md the campaign tracker template
 │   └── prove.md         how to prove a finding with a failing test (on request only)
-└── scripts/             area.py, upstream.py, issues.py (Python standard library only)
-tests/                   tests for the scripts and a syntax check of the workflow
+└── scripts/             hunt.mjs (driver for any CLI agent, Node), area.py, upstream.py,
+                         issues.py (Python standard library only)
+tests/                   script tests, a workflow dry run and a driver test with a fake agent
 docs/example-issue.md    an example issue draft
 ```
 
 ## FAQ
 
 **Which languages does it support?**
-Any language Claude reads well. The method is language-neutral; the taxonomy has examples from Java, Python and JavaScript (reactive code, asyncio, promises), and it was first used on a large Java code base.
+Any language your model reads well. The method is language-neutral; the taxonomy has examples from Java, Python and JavaScript (reactive code, asyncio, promises), and it was first used on a large Java code base.
 
 **How accurate is it?**
 Researchers must trace each bug end to end before they report it, and the panel then removes what does not hold (on the first large campaign, about 1 candidate in 7). But a panel vote is a filter, not a proof. Treat confirmed findings as strong leads: the skill double-checks every High and Critical by reading the code again, and you can ask it to *prove* any finding with a failing test before you file it. Precision has not been measured on a labelled benchmark yet; reports of false positives are very welcome.
@@ -205,7 +229,10 @@ Researchers must trace each bug end to end before they report it, and the panel 
 A PR review looks at one diff. `bug-hunt` reads whole modules (or everything a diff touches) and looks for bugs that were already there: across files, across sibling implementations, and in the copies of past fixes.
 
 **Can I run it in CI?**
-Not yet: it relies on Claude Code's Workflow tool in an interactive or scheduled session. A `diff` run against the last release is a good fit for a weekly scheduled session.
+Yes, with the driver: `node skills/bug-hunt/scripts/hunt.mjs --args args.json --agent codex --out result.json` in a job that has the agent's CLI and credentials. A `diff` run against the last release is a good weekly job. Review the findings before filing them.
+
+**Does it need Claude?**
+No. Claude Code runs it through its Workflow tool; any other agent runs it through the driver, with `codex exec`, `claude -p` or any command that reads a prompt on stdin and answers on stdout. The costs in this README were measured with Claude models.
 
 **Why "four YES"?**
 Each voter must answer YES to *present*, *ships*, *triggered* and *wrong*, each with the `file:line` that decides it. Anything it cannot show counts as NO. That makes the cheap way out for a voter ("looks plausible") count against the finding, not for it.
@@ -223,6 +250,7 @@ Run the tests before sending a change:
 ```bash
 python3 -m unittest discover -s tests -v
 node tests/check_workflow.mjs
+node tests/check_driver.mjs
 ```
 
 ## License
