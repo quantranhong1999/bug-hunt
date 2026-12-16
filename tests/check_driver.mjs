@@ -82,7 +82,9 @@ try {
     ['grep', '--open-f=sh', 'x'], ['log', '--output=/tmp/x'], ['log', '--out=/tmp/x'], ['diff', '--ext-diff'], ['cat-file', '--filters', 'HEAD:a'],
     ['show', '--textconv', 'HEAD'], ['-c', 'core.pager=sh', 'log'], ['diff', '--no-index', '/etc/hosts', 'a'], ['diff', '--no-i', 'a', 'b'],
     ['blame', '--contents', '/etc/hosts', 'a'], ['log', '--show-signature'], ['diff', '/etc/hosts', '/etc/passwd'], ['diff', '--', relative(process.cwd(), '/etc/hosts'), 'a'],
-    ['log', '-O/etc/hosts'], ['diff', '--orderfile=/etc/hosts']]) {
+    ['log', '-O/etc/hosts'], ['diff', '--orderfile=/etc/hosts'], ['grep', '--file=/etc/hosts'], ['grep', '-f/etc/hosts'], ['grep', '-if/etc/hosts'],
+    ['grep', '-f', '/etc/hosts'], ['ls-files', '--exclude-from=/etc/hosts'], ['ls-files', '-X/etc/hosts'], ['blame', '--ignore-revs-file=/etc/hosts', 'a'],
+    ['blame', '-S', '/etc/hosts', 'a']]) {
     assert.notEqual(check(bad), null, bad.join(' '))
   }
   const gitRo = fileURLToPath(new URL('../skills/bug-hunt/scripts/git-ro.mjs', import.meta.url))
