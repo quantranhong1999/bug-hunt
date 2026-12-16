@@ -4,27 +4,40 @@
 // Runs git in the current directory without a shell. The subcommand comes first, so git's global options (-c,
 // --exec-path, --git-dir, ...) cannot be given. Refused: the subcommand options that run a program or write a file
 // (--open-files-in-pager / -O, --output, --ext-diff, --textconv, --filters, --show-signature) or read a file outside the
-// repository (--no-index, --contents), also abbreviated (git accepts unambiguous prefixes) or bundled with other short
+// repository (--no-index, --contents, --orderfile / -O, a path argument outside the repository), also abbreviated (git accepts unambiguous prefixes) or bundled with other short
 // flags. Helpers that config could name (pager, external diff, gpg, fsmonitor, hooks) are switched off, and git does
 // not read the system or global config, nor fetch missing objects.
 import { spawnSync } from 'node:child_process'
-import { realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
+import { resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const SUBCOMMANDS = ['log', 'show', 'blame', 'diff', 'grep', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'shortlog']
 // run a program, write a file, or read a file outside the repository
-const REFUSED_LONG = ['--open-files-in-pager', '--output', '--ext-diff', '--textconv', '--filters', '--no-index', '--contents', '--show-signature']
+const REFUSED_LONG = ['--open-files-in-pager', '--output', '--ext-diff', '--textconv', '--filters', '--no-index', '--contents', '--show-signature', '--orderfile']
 
-export function check(argv) {
+// A path argument outside the repository: `git diff` falls back to comparing plain files (implicit --no-index).
+function outside(arg, root) {
+  const p = resolve(root, arg)
+  if (!existsSync(p)) return false
+  let real
+  try { real = realpathSync(p) } catch { return true }
+  return real !== root && !real.startsWith(root + sep)
+}
+
+export function check(argv, root = realpathSync(process.cwd())) {
   const [sub, ...rest] = argv
   if (!SUBCOMMANDS.includes(sub)) return `git-ro: only ${SUBCOMMANDS.join(', ')} are allowed`
+  let options = true
   for (const a of rest) {
-    if (a === '--') break
-    if (a.startsWith('--')) {
+    if (options && a === '--') { options = false; continue }
+    if (options && a.startsWith('--')) {
       const name = a.split('=')[0]
-      if (REFUSED_LONG.some(r => r.startsWith(name) || name.startsWith(r))) return `git-ro: option ${a} is not allowed (it can run a program or write a file)`
-    } else if (sub === 'grep' && /^-[^-]*O/.test(a)) {
-      return `git-ro: option ${a} is not allowed (-O runs a program)`
+      if (REFUSED_LONG.some(r => r.startsWith(name) || name.startsWith(r))) return `git-ro: option ${a} is not allowed (it can run a program, write a file or read one outside the repository)`
+    } else if (options && /^-[^-]*O/.test(a)) {
+      return `git-ro: option ${a} is not allowed (-O runs a program or reads a file)`
+    } else if (!(options && a.startsWith('-')) && outside(a, root)) {
+      return `git-ro: ${a} is outside the repository`
     }
   }
   return null

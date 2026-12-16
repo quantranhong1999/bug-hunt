@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractJson, hunt, prepareLogDir, validate } from '../skills/bug-hunt/scripts/hunt.mjs'
 import { check } from '../skills/bug-hunt/scripts/git-ro.mjs'
@@ -75,13 +75,14 @@ try {
   assert.ok(Date.now() - t1 < 40_000, 'the stuck agent was killed')
 
   // git-ro: read-only git for the claude preset
-  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', '-O']]) {
+  for (const ok of [['log', '--oneline', '-5'], ['grep', '-n', 'foo'], ['grep', '-c', 'x'], ['show', '-p', 'HEAD'], ['diff', 'HEAD~1', '--', 'src/a.txt'], ['log', '--', 'tests']]) {
     assert.equal(check(ok), null, ok.join(' '))
   }
   for (const bad of [['commit', '-m', 'x'], ['grep', '-Osh', 'x'], ['grep', '-iOsh', 'x'], ['grep', '--open-files-in-pager=sh', 'x'],
     ['grep', '--open-f=sh', 'x'], ['log', '--output=/tmp/x'], ['log', '--out=/tmp/x'], ['diff', '--ext-diff'], ['cat-file', '--filters', 'HEAD:a'],
     ['show', '--textconv', 'HEAD'], ['-c', 'core.pager=sh', 'log'], ['diff', '--no-index', '/etc/hosts', 'a'], ['diff', '--no-i', 'a', 'b'],
-    ['blame', '--contents', '/etc/hosts', 'a'], ['log', '--show-signature']]) {
+    ['blame', '--contents', '/etc/hosts', 'a'], ['log', '--show-signature'], ['diff', '/etc/hosts', '/etc/passwd'], ['diff', '--', relative(process.cwd(), '/etc/hosts'), 'a'],
+    ['log', '-O/etc/hosts'], ['diff', '--orderfile=/etc/hosts']]) {
     assert.notEqual(check(bad), null, bad.join(' '))
   }
   const gitRo = fileURLToPath(new URL('../skills/bug-hunt/scripts/git-ro.mjs', import.meta.url))
