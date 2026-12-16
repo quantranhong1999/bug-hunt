@@ -21,9 +21,15 @@ import sys
 SEV = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
 
 
-def run(cmd, cwd=None):
+def run(cmd, cwd=None, check=False):
     r = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd, timeout=120)
+    if r.returncode != 0 and check:
+        sys.exit(f"failed: {' '.join(cmd)}\n{r.stderr.strip()}")
     return r.stdout if r.returncode == 0 else ""
+
+
+def resolves(root, ref):
+    return bool(run(["git", "-C", root, "rev-parse", "--verify", "--quiet", ref + "^{commit}"]).strip())
 
 
 def multi(args, name):
@@ -43,12 +49,10 @@ def default_branch(root):
     """The remote's default branch (origin/HEAD), else origin/main, else origin/master."""
     if root:
         head = run(["git", "-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).strip()
-        if head:
-            return head
-        for b in ("origin/main", "origin/master"):
-            if run(["git", "-C", root, "rev-parse", "--verify", "--quiet", b]).strip():
+        for b in ([head] if head else []) + ["origin/main", "origin/master"]:
+            if resolves(root, b):
                 return b
-    return "origin/main"
+    return None
 
 
 def one(args, name, default=None):
@@ -63,6 +67,8 @@ def main():
     root, commit, branch = one(a, "--root"), one(a, "--commit"), one(a, "--branch")
     if not branch:
         branch = default_branch(root)
+    if root and commit and (not branch or not resolves(root, branch)):
+        sys.exit(f"upstream branch {branch or '(origin/HEAD, origin/main, origin/master)'} not found in {root}: fetch it or pass --branch")
     min_sev = SEV.index(one(a, "--min-severity", "LOW"))
     res_path = os.path.join(d, "result.json")
     data = json.load(open(res_path))
@@ -82,7 +88,7 @@ def main():
         path, cls = f["file"], os.path.splitext(os.path.basename(f["file"]))[0]
         marks = []
         if root and commit:
-            for line in run(["git", "-C", root, "log", "--format=%h %s", f"{commit}..{branch}", "--", path]).splitlines():
+            for line in run(["git", "-C", root, "log", "--format=%h %s", f"{commit}..{branch}", "--", path], check=True).splitlines():
                 marks.append(f"touched {line[:90]}")
         for repo, num, title, files in pr_files:
             if any(x == path or x.endswith("/" + os.path.basename(path)) for x in files):

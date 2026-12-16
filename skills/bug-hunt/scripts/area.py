@@ -131,7 +131,8 @@ def main():
         if m and head:
             c = row.split("|")
             def put(prefix, value):
-                j = next((k for k, h in enumerate(head) if h.startswith(prefix)), None)
+                # the column named exactly so, or so followed by a parenthesis: "Actual (agents / tokens)"
+                j = next((k for k, h in enumerate(head) if h == prefix or h.startswith(prefix + " (")), None)
                 if j is not None and j < len(c):
                     c[j] = f" {value} "
             put("status", "hunted")

@@ -3,7 +3,7 @@
 Usage: python3 -I issues.py <result.json> <out-dir> [--repo-url URL] [--commit SHA] [--report report.md] [--area T03]
 
 Writes <out-dir>/<AREA>-Bnn.md (--area, default X01). With --report, each finding takes the ID of the report table row
-that cites its `File:line` (the report may re-sort or re-rate); otherwise the order of `confirmed`.
+that cites its `path:line` (or its file name and line, when only one finding matches) (the report may re-sort or re-rate); otherwise the order of `confirmed`.
 A --report row's severity also overrides the finding's (e.g. "MEDIUM (panel: LOW)").
 Drafts only: nothing is filed. Findings without a `reproduce` field (runs made before
 it existed) get steps derived from `trigger` and `test`, marked as such.
@@ -63,18 +63,27 @@ def main():
         data = json.load(fh)
     area = args[args.index("--area") + 1] if "--area" in args else "X01"
     os.makedirs(out_dir, exist_ok=True)
-    ids = {}
+    rows = []  # (id, path as written in the row, line, severity)
     if "--report" in args:
         import re
-        for row in open(args[args.index("--report") + 1]):
-            m = re.match(r"^\| ([A-Z]\d{2}[a-z]?-B\d+|BUG-\d+) \|", row)
-            loc = re.search(r"`(?:[^`]*/)?([^`/]+\.\w+):(\d+)`", row)
-            if m and loc:
-                sev = next((c.strip().split()[0] for c in row.split("|") if c.strip().split()[:1] and c.strip().split()[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW")), None)
-                ids[(loc.group(1), int(loc.group(2)))] = (m.group(1), sev)
+        with open(args[args.index("--report") + 1]) as fh:
+            for row in fh:
+                m = re.match(r"^\| ([A-Z]\d{2}[a-z]?-B\d+|BUG-\d+) \|", row)
+                loc = re.search(r"`([^`]+\.\w+):(\d+)`", row)
+                if m and loc:
+                    sev = next((c.strip().split()[0] for c in row.split("|") if c.strip().split()[:1] and c.strip().split()[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW")), None)
+                    rows.append((m.group(1), loc.group(1), int(loc.group(2)), sev))
+    used = set()
     for n, f in enumerate(data.get("confirmed", []), 1):
-        bug_id, sev = ids.get((os.path.basename(f["file"]), f["line"]), (None, None))
+        # a row matches on the full path, or on the file name when the row gives only that
+        cands = [r for r in rows if r[2] == f["line"] and r[0] not in used
+                 and (r[1] == f["file"] or ("/" not in r[1] and r[1] == os.path.basename(f["file"])))]
+        row = next((r for r in cands if r[0] == f.get("id")), None) or (cands[0] if len(cands) == 1 else None)
+        bug_id, sev = (row[0], row[3]) if row else (None, None)
         bug_id = bug_id or f.get("id") or f"{area}-B{n:02d}"
+        if bug_id in used:
+            sys.exit(f"two findings map to {bug_id}: give each an `id` in result.json or a distinct report row")
+        used.add(bug_id)
         if sev:
             f = dict(f, severity=sev)
         path = os.path.join(out_dir, f"{bug_id}.md")

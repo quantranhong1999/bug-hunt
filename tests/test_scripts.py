@@ -36,7 +36,7 @@ def write(path, text, mode="w"):
 
 
 def git(root, *args):
-    subprocess.run(["git", "-C", root, *args], check=True, capture_output=True,
+    subprocess.run(["git", "-C", root, "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false", *args], check=True, capture_output=True,
                    env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
                         "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
 
@@ -102,6 +102,16 @@ class AreaTest(Campaign):
         self.assertEqual(cells[5], "10")  # untouched
         self.assertEqual(cells[10], "0/1/1/1")
 
+    def test_similar_header_is_not_mistaken_for_status(self):
+        plan = self.plan().replace("| Area | Paths |", "| Area | Status notes | Paths |").replace(
+            "|---|---|---|---|---|---|---|---|---|---|\n| X01 | `path/one`", "|---|---|---|---|---|---|---|---|---|---|---|\n| X01 | keep me | `path/one`")
+        write(os.path.join(self.camp, "plan.md"), plan)
+        self.area()
+        row = next(line for line in self.plan().splitlines() if line.startswith("| X01 |"))
+        cells = [c.strip() for c in row.split("|")]
+        self.assertEqual(cells[2], "keep me")
+        self.assertEqual(cells[6], "hunted")
+
     def test_overlaps_flagged(self):
         out = self.area()
         self.assertEqual(out["possible_same_area_overlaps"], [["X01-B01", "X01-B03"]])
@@ -142,8 +152,26 @@ class IssuesTest(unittest.TestCase):
             shutil.rmtree(tmp)
 
 
+    def test_same_file_name_in_two_directories(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            data = json.loads(json.loads(read(FIXTURE))["result"])
+            data["confirmed"][0]["file"], data["confirmed"][0]["line"] = "src/orders/index.ts", 24
+            data["confirmed"][1]["file"], data["confirmed"][1]["line"] = "src/cache/index.ts", 24
+            res = os.path.join(tmp, "result.json")
+            write(res, json.dumps(data))
+            rep = os.path.join(tmp, "report.md")
+            write(rep, "| T01-B01 | a | HIGH | x | `src/orders/index.ts:24` | | 2/2 | |\n"
+                       "| T01-B02 | b | LOW | x | `src/cache/index.ts:24` | | 2/2 | |\n")
+            script("issues.py", res, os.path.join(tmp, "issues"), "--report", rep, "--area", "T01")
+            self.assertIn(data["confirmed"][0]["title"], read(os.path.join(tmp, "issues", "T01-B01.md")))
+            self.assertIn(data["confirmed"][1]["title"], read(os.path.join(tmp, "issues", "T01-B02.md")))
+        finally:
+            shutil.rmtree(tmp)
+
+
 class UpstreamTest(Campaign):
-    def test_marks_commits_touching_the_file(self):
+    def make_repos(self):
         origin = os.path.join(self.tmp, "origin")
         os.makedirs(os.path.join(origin, "src", "orders"))
         git(origin, "init", "-q", "-b", "trunk")
@@ -156,7 +184,29 @@ class UpstreamTest(Campaign):
         git(origin, "commit", "-q", "-am", "Make order insert idempotent")
         clone = os.path.join(self.tmp, "clone")
         subprocess.run(["git", "clone", "-q", origin, clone], check=True, capture_output=True)
+        return clone, base
 
+    def test_stale_origin_head_falls_back(self):
+        clone, base = self.make_repos()
+        # origin/HEAD names a deleted branch; origin/main exists
+        git(clone, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/gone")
+        git(clone, "update-ref", "refs/remotes/origin/main", "refs/remotes/origin/trunk")
+        git(clone, "update-ref", "-d", "refs/remotes/origin/trunk")
+        out = self.area("--root", clone)
+        summary = json.loads(script("upstream.py", out["dir"], "--root", clone, "--commit", base))
+        self.assertIn("X01-B01", {h[0] for h in summary["with_candidates"]})
+
+    def test_missing_branch_fails_loudly(self):
+        clone, base = self.make_repos()
+        out = self.area("--root", clone)
+        r = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "upstream.py"), out["dir"], "--root", clone,
+                            "--commit", base, "--branch", "origin/nope"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("origin/nope not found", r.stderr)
+        self.assertNotIn("none found", read(os.path.join(out["dir"], "report.md")))
+
+    def test_marks_commits_touching_the_file(self):
+        clone, base = self.make_repos()
         out = self.area("--root", clone)
         # no --branch: the remote's default branch (origin/HEAD -> origin/trunk) is used
         summary = json.loads(script("upstream.py", out["dir"], "--root", clone, "--commit", base))

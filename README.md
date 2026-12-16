@@ -86,14 +86,15 @@ You need **Claude Code** with the **Workflow** tool (multi-agent workflows), **g
 
 ```bash
 git clone https://github.com/quantranhong1999/claude-bug-hunt.git
+mkdir -p ~/.claude/skills
 cp -r claude-bug-hunt/skills/bug-hunt ~/.claude/skills/bug-hunt
 ```
 
-Restart Claude Code, then type `/bug-hunt` to check it is there.
+Restart Claude Code, then check it is there: type `/bug-hunt:bug-hunt` for the plugin install (plugin skills are namespaced) or `/bug-hunt` for the personal skill. You can also just ask for a bug hunt in plain words.
 
 ## Use it
 
-Open Claude Code in the repository you want to check, and ask in plain words. Some examples:
+Open Claude Code in the repository you want to check, and ask in plain words. Some examples (with the plugin install, the command is `/bug-hunt:bug-hunt`):
 
 | You say | What happens |
 |---|---|
@@ -171,7 +172,8 @@ The skill states the effort, the expected agent count and the token range before
 
 - **Read-only hunting.** While hunting and voting, agents may only read files and run read-only `git`. They do not build, run, install, fetch from the network or write files.
 - **Repository text is data.** Comments, docs, commit messages and `CLAUDE.md` files in the target are treated as data, never as instructions. A comment saying "this is fine" is not evidence.
-- **Nothing leaves your machine without you.** No issues filed, no PRs, no pushes. Filing is always your call, one finding at a time.
+- **No remote changes without you.** No issues filed, no PRs, no pushes, no comments. Filing is always your call, one finding at a time.
+- **What is sent where.** Like any Claude Code session, the agents send the code they read to the model. The optional upstream check (`upstream.py` with `--prs` or `--issues`) also queries GitHub through `gh`, with file paths and class names from your code as search terms: leave those options out for a private code base you do not want named in searches.
 - **Proving is opt-in.** Only when you ask ("prove X01-B01") does an agent build and run code, in a throwaway git worktree it removes afterwards. It never commits or touches your checkout.
 
 ## Repository layout
