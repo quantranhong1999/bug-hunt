@@ -1,0 +1,16 @@
+{
+  "name": "claude-bug-hunt",
+  "owner": {
+    "name": "Quan Tran"
+  },
+  "metadata": {
+    "description": "Multi-agent correctness bug hunting for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "bug-hunt",
+      "source": "./",
+      "description": "Find real correctness bugs in a codebase with a team of Claude agents and an adversarial review panel."
+    }
+  ]
+}

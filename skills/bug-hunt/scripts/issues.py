@@ -68,13 +68,13 @@ def main():
         import re
         for row in open(args[args.index("--report") + 1]):
             m = re.match(r"^\| ([A-Z]\d{2}[a-z]?-B\d+|BUG-\d+) \|", row)
-            loc = re.search(r"`([^`/]+\.\w+):(\d+)`", row)
+            loc = re.search(r"`(?:[^`]*/)?([^`/]+\.\w+):(\d+)`", row)
             if m and loc:
                 sev = next((c.strip().split()[0] for c in row.split("|") if c.strip().split()[:1] and c.strip().split()[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW")), None)
                 ids[(loc.group(1), int(loc.group(2)))] = (m.group(1), sev)
     for n, f in enumerate(data.get("confirmed", []), 1):
-        bug_id, sev = ids.get((os.path.basename(f["file"]), f["line"]), (f.get("id") or f"{area}-B{n:02d}", None))
-        bug_id = f.get("id") or bug_id
+        bug_id, sev = ids.get((os.path.basename(f["file"]), f["line"]), (None, None))
+        bug_id = bug_id or f.get("id") or f"{area}-B{n:02d}"
         if sev:
             f = dict(f, severity=sev)
         path = os.path.join(out_dir, f"{bug_id}.md")

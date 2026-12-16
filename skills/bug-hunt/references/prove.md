@@ -1,5 +1,7 @@
 # Prove a finding (only when the user asks)
 
+`<skill>` is this skill's base directory (see SKILL.md); use its absolute path in commands.
+
 Never part of a run and never offered by default: the panel and the issue draft's reproduction steps are the normal end. Prove only the findings the user names ("prove T03-B01"), one at a time: builds share the dependency cache, Docker and disk.
 
 Run one agent per finding (Agent tool, `general-purpose`), in the background, with this brief filled in. Watch long builds with a stall watchdog (no file change in the scratch folder for 15 minutes; on macOS use `find -mmin -15`).

@@ -58,6 +58,17 @@ def cell(s):
     return str(s or "").replace("|", "\\|").replace("\n", " ").strip()
 
 
+def add_log(plan, line):
+    """Append a line at the end of the `## Log` section (sections after it stay after it); no section: end of file."""
+    m = re.search(r"^## Log\s*$", plan, re.M)
+    if not m:
+        return plan.rstrip("\n") + "\n" + line + "\n"
+    nxt = re.search(r"^## ", plan[m.end():], re.M)
+    end = m.end() + nxt.start() if nxt else len(plan)
+    body = plan[:end].rstrip("\n")
+    return body + "\n" + line + "\n" + ("\n" + plan[end:] if nxt else "")
+
+
 def main():
     a = sys.argv[1:]
     if len(a) < 4:
@@ -84,7 +95,7 @@ def main():
     nr = data.get("notReached") or []
     comps = [c["name"] for c in data.get("components") or []]
     r = [f"# Bug hunt {area} `{name}`", "",
-         f"- Commit `{commit}`, mode codebase, effort {data.get('effort')}. Components ({len(comps)}): {', '.join(comps)}.",
+         f"- Commit `{commit}`, mode {data.get('mode') or 'codebase'}, effort {data.get('effort')}. Components ({len(comps)}): {', '.join(comps)}.",
          f"- Skipped: {cell('; '.join(x if isinstance(x, str) else ' '.join(str(v) for v in x.values()) for x in data.get('skipped') or [])) or 'none'}. Not reached: {len(nr)} entries (below).",
          f"- Cost: {usage or 'see tracker'}. {len(conf)} confirmed, {len(data.get('rejected') or [])} rejected, {len(data.get('unverified') or [])} unverified, {len(data.get('lost') or [])} lost.",
          "- Upstream: TODO (the tracker's Upstream line: upstream branch since the commit, open PRs that count).", "",
@@ -110,16 +121,23 @@ def main():
         cmd += ["--repo-url", repo_url, "--commit", commit]
     subprocess.run(cmd, check=True, capture_output=True)
 
-    # tracker: area row
+    # tracker: area row, columns found by header name (Status, Commit, Confirmed..., Actual...)
     rows = plan.split("\n")
+    head = None
     for i, row in enumerate(rows):
+        if row.startswith("| Area |"):
+            head = [h.strip().lower() for h in row.split("|")]
         m = re.match(rf"^\| {re.escape(area)}( ⚠)? \|", row)
-        if m:
+        if m and head:
             c = row.split("|")
-            # | Area | Scope | Files | Lines | Added | Status | Commit | Effort | Estimate | Confirmed | Actual |
-            c[6], c[7] = " hunted ", f" `{commit}` "
-            c[10] = f" {counts['CRITICAL']}/{counts['HIGH']}/{counts['MEDIUM']}/{counts['LOW']} "
-            c[11] = f" {usage} "
+            def put(prefix, value):
+                j = next((k for k, h in enumerate(head) if h.startswith(prefix)), None)
+                if j is not None and j < len(c):
+                    c[j] = f" {value} "
+            put("status", "hunted")
+            put("commit", f"`{commit}`")
+            put("confirmed", f"{counts['CRITICAL']}/{counts['HIGH']}/{counts['MEDIUM']}/{counts['LOW']}")
+            put("actual", usage)
             rows[i] = "|".join(c)
     plan = "\n".join(rows)
     dups = []
@@ -138,7 +156,7 @@ def main():
     plan = plan[:pos] + new_rows + plan[pos:]
     plan = plan.replace("- Each run's `notReached`: added here per area.",
                         f"- Each run's `notReached`: added here per area.\n- {area}: {len(nr)} not reached, see `areas/{area}-{name}/report.md`.", 1)
-    plan = plan.rstrip("\n") + f"\n- {area} hunted at `{commit}`: {len(conf)} confirmed ({counts['CRITICAL']}/{counts['HIGH']}/{counts['MEDIUM']}/{counts['LOW']}), {usage}.\n"
+    plan = add_log(plan, f"- {area} hunted at `{commit}`: {len(conf)} confirmed ({counts['CRITICAL']}/{counts['HIGH']}/{counts['MEDIUM']}/{counts['LOW']}), {usage}.")
     open(plan_path, "w").write(plan)
     print(json.dumps({"dir": d, "confirmed": len(conf), "counts": counts, "ids": [f["id"] for f in conf], "possible_cross_area_dups": dups, "possible_same_area_overlaps": same,
                       "top": [(f["id"], f["severity"], f["title"][:110], f"{os.path.basename(f['file'])}:{f['line']}") for f in conf if f["severity"] in ("CRITICAL", "HIGH", "MEDIUM")]}, indent=1))

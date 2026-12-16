@@ -1,7 +1,7 @@
 """Mark each confirmed finding of an area with what upstream already has, and fill the report's Upstream column.
 
 Usage:
-  python3 -I upstream.py <area-dir> --root REPO --commit SHA --branch origin/master
+  python3 -I upstream.py <area-dir> --root REPO --commit SHA [--branch origin/main]
                          [--prs owner/repo:author ...] [--issues owner/repo ...] [--min-severity LOW]
 
 For each confirmed finding (in <area-dir>/result.json), looks for:
@@ -10,7 +10,7 @@ For each confirmed finding (in <area-dir>/result.json), looks for:
 - issues whose title names the file's class (`gh issue list --search "<Class> in:title" --state all`).
 These are candidates, not verdicts: read each one and decide (fixed upstream, in PR, reported, or unrelated),
 then edit the cell. Writes `upstream` into result.json and the Upstream cell of report.md, and prints a summary.
-Needs `gh` logged in for PRs and issues; the branch must be fetched.
+--branch defaults to the remote's default branch (origin/HEAD). Needs `gh` logged in for PRs and issues; the branch must be fetched.
 """
 import json
 import os
@@ -39,6 +39,18 @@ def multi(args, name):
     return out
 
 
+def default_branch(root):
+    """The remote's default branch (origin/HEAD), else origin/main, else origin/master."""
+    if root:
+        head = run(["git", "-C", root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).strip()
+        if head:
+            return head
+        for b in ("origin/main", "origin/master"):
+            if run(["git", "-C", root, "rev-parse", "--verify", "--quiet", b]).strip():
+                return b
+    return "origin/main"
+
+
 def one(args, name, default=None):
     return args[args.index(name) + 1] if name in args else default
 
@@ -48,7 +60,9 @@ def main():
     if not a or a[0].startswith("--"):
         sys.exit(__doc__)
     d = a[0]
-    root, commit, branch = one(a, "--root"), one(a, "--commit"), one(a, "--branch", "origin/master")
+    root, commit, branch = one(a, "--root"), one(a, "--commit"), one(a, "--branch")
+    if not branch:
+        branch = default_branch(root)
     min_sev = SEV.index(one(a, "--min-severity", "LOW"))
     res_path = os.path.join(d, "result.json")
     data = json.load(open(res_path))

@@ -1,0 +1,174 @@
+"""Tests for the bug-hunt helper scripts (standard library only).
+
+Run: python3 -m unittest discover -s tests -v
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SKILL = os.path.join(os.path.dirname(HERE), "skills", "bug-hunt")
+SCRIPTS = os.path.join(SKILL, "scripts")
+FIXTURE = os.path.join(HERE, "fixtures", "workflow-output.json")
+TEMPLATE = os.path.join(SKILL, "references", "plan-template.md")
+
+
+def script(name, *args, cwd=None):
+    r = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, name), *args],
+                       capture_output=True, text=True, cwd=cwd)
+    if r.returncode != 0:
+        raise AssertionError(f"{name} failed ({r.returncode}):\n{r.stdout}\n{r.stderr}")
+    return r.stdout
+
+
+def read(path):
+    with open(path) as fh:
+        return fh.read()
+
+
+def write(path, text, mode="w"):
+    with open(path, mode) as fh:
+        fh.write(text)
+
+
+def git(root, *args):
+    subprocess.run(["git", "-C", root, *args], check=True, capture_output=True,
+                   env={**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"})
+
+
+class Campaign(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.camp = os.path.join(self.tmp, "campaign")
+        os.makedirs(self.camp)
+        shutil.copy(TEMPLATE, os.path.join(self.camp, "plan.md"))
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp)
+
+    def plan(self):
+        return read(os.path.join(self.camp, "plan.md"))
+
+    def area(self, *extra):
+        return json.loads(script("area.py", FIXTURE, self.camp, "X01", "orders", "--commit", "abc1234",
+                                 "--repo-url", "https://example.com/acme/shop", "--usage", "20 agents / 3M / 20 min", *extra))
+
+
+class AreaTest(Campaign):
+    def test_ids_by_severity_then_file(self):
+        out = self.area()
+        self.assertEqual(out["ids"], ["X01-B01", "X01-B02", "X01-B03"])
+        self.assertEqual(out["counts"], {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 1, "LOW": 1})
+        result = json.loads(read(os.path.join(out["dir"], "result.json")))
+        self.assertEqual([f["severity"] for f in result["confirmed"]], ["HIGH", "MEDIUM", "LOW"])
+
+    def test_tracker_row_index_and_log(self):
+        self.area()
+        plan = self.plan()
+        row = next(line for line in plan.splitlines() if line.startswith("| X01 |"))
+        cells = [c.strip() for c in row.split("|")]
+        self.assertIn("hunted", cells)
+        self.assertIn("`abc1234`", cells)
+        self.assertIn("0/1/1/1", cells)
+        self.assertIn("20 agents / 3M / 20 min", cells)
+        self.assertIn("| X01-B01 | Retry after a timeout writes the order row twice | HIGH | `src/orders/OrderStore.java:212` | open |", plan)
+        log = plan.split("## Log", 1)[1]
+        self.assertIn("X01 hunted at `abc1234`: 3 confirmed (0/1/1/1)", log)
+        self.assertIn("- X01: 1 not reached", plan)
+
+    def test_log_line_stays_in_log_section(self):
+        write(os.path.join(self.camp, "plan.md"), "\n## Stop summary\n\nStopped.\n", "a")
+        self.area()
+        plan = self.plan()
+        log = plan.split("## Log", 1)[1].split("## Stop summary", 1)[0]
+        self.assertIn("X01 hunted at", log)
+        self.assertTrue(plan.rstrip().endswith("Stopped."))
+
+    def test_columns_found_by_header(self):
+        plan = self.plan().replace(
+            "| Area | Paths | Files | Lines | Status | Commit | Effort | Estimate | Confirmed (C/H/M/L) | Actual |\n|---|---|---|---|---|---|---|---|---|---|\n| X01 | `path/one`, `path/two` | 0 | 0 | planned | | medium | | | |",
+            "| Area | Scope | Files | Lines | Added 60d | Status | Commit | Effort | Estimate | Confirmed (C/H/M/L) | Actual (agents / tokens) |\n|---|---|---|---|---|---|---|---|---|---|---|\n| X01 | `src` | 3 | 300 | 10 | planned | | medium | 1M | | |")
+        write(os.path.join(self.camp, "plan.md"), plan)
+        self.area()
+        row = next(line for line in self.plan().splitlines() if line.startswith("| X01 |"))
+        cells = [c.strip() for c in row.split("|")]
+        self.assertEqual(cells[6], "hunted")
+        self.assertEqual(cells[7], "`abc1234`")
+        self.assertEqual(cells[5], "10")  # untouched
+        self.assertEqual(cells[10], "0/1/1/1")
+
+    def test_overlaps_flagged(self):
+        out = self.area()
+        self.assertEqual(out["possible_same_area_overlaps"], [["X01-B01", "X01-B03"]])
+
+    def test_second_run_continues_numbers(self):
+        self.area()
+        out = self.area()
+        self.assertEqual(out["ids"], ["X01-B04", "X01-B05", "X01-B06"])
+
+    def test_report_and_issue_drafts(self):
+        out = self.area()
+        report = read(os.path.join(out["dir"], "report.md"))
+        self.assertIn("mode codebase, effort medium", report)
+        self.assertIn("| X01-B01 | Retry after a timeout writes the order row twice | HIGH | integrity | `src/orders/OrderStore.java:212` | `4be1c0d` | 2/2 | |", report)
+        draft = read(os.path.join(out["dir"], "issues", "X01-B01.md"))
+        for part in ("# Retry after a timeout writes the order row twice", "## What happens", "## How to reproduce",
+                     "**Expected:** 1 row.", "**Actual:** 2 rows.", "## Why", "## Suggested fix", "## Test",
+                     "[`src/orders/OrderStore.java:212`](https://example.com/acme/shop/blob/abc1234/src/orders/OrderStore.java#L212)"):
+            self.assertIn(part, draft)
+        derived = read(os.path.join(out["dir"], "issues", "X01-B02.md"))
+        self.assertIn("(derived from the trigger; check before filing)", derived)
+
+
+class IssuesTest(unittest.TestCase):
+    def test_report_severity_overrides(self):
+        tmp = tempfile.mkdtemp()
+        try:
+            data = json.loads(json.loads(read(FIXTURE))["result"])
+            res = os.path.join(tmp, "result.json")
+            write(res, json.dumps(data))
+            rep = os.path.join(tmp, "report.md")
+            write(rep, "| T01-B07 | Cache | LOW (panel: MEDIUM) | integrity | `src/cache/NameCache.java:88` | | 2/2 | |\n")
+            script("issues.py", res, os.path.join(tmp, "issues"), "--report", rep, "--area", "T01")
+            draft = read(os.path.join(tmp, "issues", "T01-B07.md"))
+            self.assertIn("**Severity:** Low", draft)
+            self.assertTrue(os.path.exists(os.path.join(tmp, "issues", "T01-B02.md")))
+        finally:
+            shutil.rmtree(tmp)
+
+
+class UpstreamTest(Campaign):
+    def test_marks_commits_touching_the_file(self):
+        origin = os.path.join(self.tmp, "origin")
+        os.makedirs(os.path.join(origin, "src", "orders"))
+        git(origin, "init", "-q", "-b", "trunk")
+        path = os.path.join(origin, "src", "orders", "OrderStore.java")
+        write(path, "class OrderStore {}\n")
+        git(origin, "add", "-A")
+        git(origin, "commit", "-q", "-m", "initial")
+        base = subprocess.run(["git", "-C", origin, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        write(path, "// idempotent insert\n", "a")
+        git(origin, "commit", "-q", "-am", "Make order insert idempotent")
+        clone = os.path.join(self.tmp, "clone")
+        subprocess.run(["git", "clone", "-q", origin, clone], check=True, capture_output=True)
+
+        out = self.area("--root", clone)
+        # no --branch: the remote's default branch (origin/HEAD -> origin/trunk) is used
+        summary = json.loads(script("upstream.py", out["dir"], "--root", clone, "--commit", base))
+        self.assertEqual(summary["checked"], 3)
+        hits = {h[0]: h[2] for h in summary["with_candidates"]}
+        self.assertIn("X01-B01", hits)
+        self.assertTrue(any("Make order insert idempotent" in m for m in hits["X01-B01"]))
+        self.assertNotIn("X01-B02", hits)
+        report = read(os.path.join(out["dir"], "report.md"))
+        self.assertIn("candidates: touched", report)
+        self.assertIn("| none found |", report)
+
+
+if __name__ == "__main__":
+    unittest.main()

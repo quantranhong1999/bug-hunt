@@ -51,7 +51,7 @@ const COMPONENTS = obj({
   components: {
     type: 'array',
     items: obj({
-      name: str('short identifier, e.g. "mailbox-acl"'),
+      name: str('short identifier, e.g. "order-checkout"'),
       paths: { type: 'array', items: { type: 'string' }, description: 'repository-relative files or directories, none in two components' },
       brief: str('for the researcher: what this code is responsible for, its invariants, the files to read first, and the risky places you saw (multi-step writes, shared state, caches, retries, parsers, migrations). Only name paths and symbols you saw. At most 1500 characters'),
     }),
@@ -118,7 +118,7 @@ ${SCOPE_LINE}
 ${target}
 
 Read the README, build files and entry points of the target, list its tree, and read enough code to say what it is responsible for and what must stay true (its invariants).
-Then split the target into at most ${MAX_COMPONENTS} components. A component is one responsibility in the project's own terms ("message append and copy", "ACL storage and checks", "event bus delivery"), sized so one researcher can read it to a conclusion. Split finest where state is written, shared or cached. Tests, generated code, fixtures, docs and build output go to skipped with a reason; every directory of the target is either in a component or skipped. In diff mode, components hold the changed files plus the unchanged files a researcher must read with them.
+Then split the target into at most ${MAX_COMPONENTS} components. A component is one responsibility in the project's own terms ("order checkout and payment capture", "permission storage and checks", "event delivery"), sized so one researcher can read it to a conclusion. Split finest where state is written, shared or cached. Tests, generated code, fixtures, docs and build output go to skipped with a reason; every directory of the target is either in a component or skipped. In diff mode, components hold the changed files plus the unchanged files a researcher must read with them.
 ${CONTEXT_LINE}
 Return only the structured object.`
 }
@@ -167,7 +167,7 @@ ${SCOPE_LINE}
 ${KNOWN_LINE}
 ${CONTEXT_LINE}
 
-Find interfaces and abstract classes in the target that have several implementations (storage backends such as memory / Cassandra / Postgres / JPA, protocols serving the same operation, a cached and an uncached variant, a new and a legacy path)${DIFF ? ', starting with those the change touched' : ''}. For each, compare the implementations method by method: ordering, null and empty handling, case sensitivity, limits, errors raised, atomicity, what is deleted with what, defaults. A difference is a bug when the contract (javadoc, a shared contract test, the documentation, or the majority of siblings) says one answer is right.
+Find interfaces and abstract classes in the target that have several implementations (storage backends such as in-memory / SQL / NoSQL, drivers or adapters for the same service, protocols or API versions serving the same operation, a cached and an uncached variant, platform variants, a new and a legacy path)${DIFF ? ', starting with those the change touched' : ''}. For each, compare the implementations method by method: ordering, null and empty handling, case sensitivity, limits, errors raised, atomicity, what is deleted with what, defaults. A difference is a bug when the contract (javadoc, a shared contract test, the documentation, or the majority of siblings) says one answer is right.
 Report only differences you traced in the code, with file:line on both sides.
 ${SEVERITY_DOC}
 At most 8 findings. Return only the structured object.`
@@ -287,7 +287,7 @@ At most 8 findings. Return only the structured object.`, { label: 'sweep:gap-fil
 candidates = dedupe(candidates).map((c, i) => ({ ...c, index: i + 1 }))
 log(candidates.length + ' candidates after dedupe')
 if (!candidates.length) {
-  return { effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed: [], rejected: [], unverified: [], leads, notReached, lost }
+  return { mode: DIFF ? 'diff' : 'codebase', effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed: [], rejected: [], unverified: [], leads, notReached, lost }
 }
 
 // ---------- 3. panel ----------
@@ -340,4 +340,4 @@ for (const c of candidates) {
 confirmed.sort((a, b) => rank(a.severity) - rank(b.severity))
 log(confirmed.length + ' confirmed, ' + rejected.length + ' rejected, ' + unverified.length + ' unverified')
 
-return { effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed, rejected, unverified, leads, notReached, lost }
+return { mode: DIFF ? 'diff' : 'codebase', effort: EFFORT, shared: inv.shared, components, skipped: inv.skipped || [], confirmed, rejected, unverified, leads, notReached, lost }
