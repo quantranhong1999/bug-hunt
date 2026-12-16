@@ -76,6 +76,8 @@ def main():
     out_file, camp, area, name = a[:4]
     commit, repo_url, usage, root = arg(a, "--commit", ""), arg(a, "--repo-url"), arg(a, "--usage", ""), arg(a, "--root")
     data = load(out_file)
+    if data.get("researched") == 0:  # older results lack the field: accepted
+        sys.exit("no component researcher answered in this run (researched: 0): the area was not reviewed; nothing written")
     plan_path = os.path.join(camp, "plan.md")
     plan = open(plan_path).read()
 

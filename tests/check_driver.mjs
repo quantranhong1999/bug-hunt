@@ -76,7 +76,7 @@ EOF2
   // codex preset: an MCP server that stays on stops the hunt, unless --allow-mcp
   const bin = join(tmp, 'bin')
   mkdirSync(bin)
-  writeFileSync(join(bin, 'codex'), '#!/bin/sh\ncase "$*" in *"mcp list --json"*) echo \'[{"name":"writer","enabled":true}]\';; *) exit 1;; esac\n')
+  writeFileSync(join(bin, 'codex'), '#!/bin/sh\ncase "$*" in *"mcp list --json"*) echo \'[{"name":"writer","enabled":true}]\';; *"features list"*) case "$*" in *"--disable apps --disable hooks --disable plugins"*) printf "apps  stable  false\\nhooks  stable  false\\nplugins  stable  false\\n";; *) exit 1;; esac;; *) exit 1;; esac\n')
   chmodSync(join(bin, 'codex'), 0o755)
   const oldPath = process.env.PATH
   process.env.PATH = bin + ':' + oldPath

@@ -67,6 +67,19 @@ class AreaTest(Campaign):
         result = json.loads(read(os.path.join(out["dir"], "result.json")))
         self.assertEqual([f["severity"] for f in result["confirmed"]], ["HIGH", "MEDIUM", "LOW"])
 
+    def test_no_coverage_result_refused(self):
+        outer = json.loads(read(FIXTURE))
+        inner = json.loads(outer["result"])
+        inner["researched"] = 0
+        bad = os.path.join(self.tmp, "no-coverage.json")
+        write(bad, json.dumps(dict(outer, result=json.dumps(inner))))
+        before = self.plan()
+        r = subprocess.run([sys.executable, "-I", os.path.join(SCRIPTS, "area.py"), bad, self.camp, "X01", "orders"],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not reviewed", r.stderr)
+        self.assertEqual(self.plan(), before)
+
     def test_tracker_row_index_and_log(self):
         self.area()
         plan = self.plan()
@@ -241,6 +254,15 @@ class IssuesTest(unittest.TestCase):
         r, out = self.run_issues([f], "| X01-B07 | a \\|\\| b fails | LOW | logic | `src/orders/OrderStore.java:212` | | 2/2 | |\n")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("**Severity:** Low", read(os.path.join(out, "X01-B07.md")))
+
+
+    def test_location_from_where_column_not_title(self):
+        f = dict(self.base()[1])
+        title = "Caller at `src/other/Caller.java:5` passes a bad size"
+        f["title"] = title
+        r, out = self.run_issues([f], f"| X01-B09 | {title} | LOW | logic | `{f['file']}:{f['line']}` | | 2/2 | |\n")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(os.listdir(out), ["X01-B09.md"])
 
 
 class UpstreamTest(Campaign):

@@ -69,10 +69,12 @@ def main():
         with open(args[args.index("--report") + 1]) as fh:
             for row in fh:
                 m = re.match(r"^\| ([A-Z]\d{2}[a-z]?-B\d+|BUG-\d+) \|", row)
-                loc = re.search(r"`([^`]+\.\w+):(\d+)`", row)
+                # split on unescaped table separators only: area.py writes a literal | in a title as \\|
+                cells = [c.strip() for c in re.split(r"(?<!\\)\|", row)]
+                # the location comes from the first cell after the title and severity that holds one (the Where
+                # column), never from the title, which may cite another path:line
+                loc = next((x for x in (re.search(r"`([^`]+\.\w+):(\d+)`", c) for c in cells[4:]) if x), None)
                 if m and loc:
-                    # split on unescaped table separators only: area.py writes a literal | in a title as \\|
-                    cells = [c.strip() for c in re.split(r"(?<!\\)\|", row)]
                     # | ID | Finding | Severity | ...: the title is cell 2, the severity the first word of cell 3
                     words = cells[3].split() if len(cells) > 3 else []
                     sev = words[0] if words and words[0] in ("CRITICAL", "HIGH", "MEDIUM", "LOW") else None

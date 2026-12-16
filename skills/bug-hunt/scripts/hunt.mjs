@@ -10,8 +10,8 @@
 // args.json is the workflow's arguments (root, mode, paths, base, changedFiles, effort, known, context, taxonomy).
 // --agent presets (each agent works read-only in the repository):
 //   codex   codex exec --sandbox read-only --skip-git-repo-check --ephemeral -C {root} -o {out} -, with every
-//           enabled MCP server of your Codex config switched off (the sandbox does not cover MCP tools); the hunt
-//           stops if one cannot be, unless --allow-mcp
+//           enabled MCP server switched off and Codex Apps, hooks and plugins disabled (the sandbox does not cover
+//           them); the hunt stops if any stays on, unless --allow-mcp
 //   claude  claude -p --restricted --strict-mcp-config --permission-mode dontAsk, tools Read Grep Glob and
 //           "Bash(node git-ro.mjs:*)" (cwd {root}; the repository's own .claude settings and hooks are ignored; git only
 //           through git-ro.mjs, which refuses options that run programs or write files)
@@ -63,30 +63,38 @@ const presetNote = (agent, gitRoCmd) => agent === 'claude'
   : ''
 
 // Codex: the read-only sandbox covers shell commands, not MCP tools, so every MCP server of the user's config is off.
-function codexMcpOff(root, allowMcp, say = () => {}) {
+// Codex features that act outside the shell sandbox: built-in Apps tools, lifecycle hooks (run as separate
+// commands), and plugins (which can add MCP servers and hooks). All off for every worker.
+const CODEX_DISABLE = ['apps', 'hooks', 'plugins']
+const CODEX_DISABLE_ARGS = CODEX_DISABLE.flatMap(f => ['--disable', f])
+
+export function codexIsolation(root, allowMcp, say = () => {}) {
+  const run = c => spawnSync('codex', [...CODEX_DISABLE_ARGS, ...c], { encoding: 'utf8', cwd: root })
   const list = c => {
-    const r = spawnSync('codex', [...c, 'mcp', 'list', '--json'], { encoding: 'utf8', cwd: root })
+    const r = run([...c, 'mcp', 'list', '--json'])
     try { const v = JSON.parse(r.stdout); return r.status === 0 && Array.isArray(v) ? v : null } catch { return null }
   }
-  const before = list([])
-  if (!before) {
-    if (allowMcp) { say('  warning: could not list the Codex MCP servers; they stay as configured (--allow-mcp)'); return [] }
-    throw new Error('could not list the Codex MCP servers (`codex mcp list --json`): the read-only sandbox does not cover MCP tools, so the hunt stops. Fix that, or pass --allow-mcp.')
+  const refuse = msg => {
+    if (allowMcp) { say('  warning: ' + msg + ' (--allow-mcp)'); return true }
+    throw new Error(msg + '. The read-only sandbox does not cover these tools, so the hunt stops; fix it, or pass --allow-mcp to accept it.')
   }
+  // the features must really be off (a managed policy can force them on)
+  const feats = run(['features', 'list'])
+  const on = CODEX_DISABLE.filter(f => !new RegExp('^' + f + '\\s+\\S+\\s+false\\s*$', 'm').test(feats.stdout || ''))
+  if (feats.status !== 0 || on.length) refuse('Codex features still on for the hunt: ' + (on.join(', ') || 'unknown'))
+  const before = list([])
+  if (!before) { refuse('could not list the Codex MCP servers (`codex mcp list --json`)'); return [...CODEX_DISABLE_ARGS] }
   const off = []
   for (const x of before.filter(x => x && x.enabled && x.name && /^[\w.-]+$/.test(x.name))) {
     const flag = ['-c', `mcp_servers.${x.name}.enabled=false`]
-    // an override for a server a plugin defines can make the config invalid: keep only overrides that load
+    // an override for a server defined elsewhere can make the config invalid: keep only overrides that load
     const after = list([...off, ...flag])
     if (after && after.some(y => y.name === x.name && !y.enabled)) off.push(...flag)
   }
   // the effective configuration, in the hunted repository (project config included), with the overrides
   const still = (list(off) || before).filter(x => x && x.enabled).map(x => x.name)
-  if (still.length) {
-    if (allowMcp) say('  warning: Codex MCP servers still on (--allow-mcp): ' + still.join(', '))
-    else throw new Error('these Codex MCP servers cannot be switched off for the hunt: ' + still.join(', ') + '. The read-only sandbox does not cover MCP tools. Disable them in your Codex config (or the plugin that adds them), or pass --allow-mcp to accept them.')
-  }
-  return off
+  if (still.length) refuse('these Codex MCP servers cannot be switched off for the hunt: ' + still.join(', '))
+  return [...CODEX_DISABLE_ARGS, ...off]
 }
 
 function commandFor(agent, root, out, extraDirs = [], ctx = {}) {
@@ -228,66 +236,66 @@ export async function hunt({ args, agent: agentName, jobs = 4, timeout = 30, log
   const workflow = new AsyncFunction('args', 'agent', 'parallel', 'phase', 'log', 'budget', src)
   const root = resolve(args.root || '.')
   const scratch = mkdtempSync(join(tmpdir(), 'bug-hunt-'))
-  // the taxonomy and the known lists live outside the repository: copy them into one private folder, the only extra
-  // folder the agents may read, and point the prompts there
-  const context = join(scratch, 'context')
-  mkdirSync(context, { mode: 0o700 })
-  const copy = (f, i) => {
-    const to = join(context, String(i) + '-' + basename(f))
-    writeFileSync(to, readFileSync(resolve(f)), { mode: 0o600 })
-    return to
-  }
-  args = { ...args }
-  if (args.taxonomy) args.taxonomy = copy(args.taxonomy, 0)
-  if (Array.isArray(args.known)) args.known = args.known.map((f, i) => copy(f, i + 1))
-  const extraDirs = [context]
-  // the claude preset's git helper, from a copy whose path has no space (the permission rule is a plain prefix)
-  const ctx = {}
-  if (agentName === 'claude') {
-    const helper = join(context, 'git-ro.mjs')
-    writeFileSync(helper, readFileSync(GIT_RO), { mode: 0o600 })
-    if (/\s/.test(helper)) throw new Error('the temporary folder path has a space: ' + helper + ' (set TMPDIR)')
-    ctx.gitRoCmd = 'node ' + helper
-  }
-  if (agentName === 'codex') ctx.codexOff = codexMcpOff(root, allowMcp, say)
-  if (logDir) prepareLogDir(logDir)
-  const limit = semaphore(jobs)
-  let seq = 0
-  const stats = { agents: 0, failed: 0 }
-
-  const agent = (prompt, opts = {}) => limit(async () => {
-    if (CANCELLED) return null
-    const n = ++seq
-    const label = opts.label || 'agent-' + n
-    const file = String(n).padStart(3, '0') + '-' + label.replace(/[^\w.-]+/g, '_')
-    const started = Date.now()
-    say(`  start ${label}`)
-    stats.agents++
-    prompt = prompt + presetNote(agentName, ctx.gitRoCmd)
-    let full = prompt + (opts.schema ? schemaNote(opts.schema) : '')
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      if (CANCELLED) return null
-      const out = join(scratch, file + '-' + attempt + '.txt')
-      const r = await runOnce(commandFor(agentName, root, out, extraDirs, ctx), full, timeout)
-      if (logDir) writeLog(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
-      if (r.code !== 0) {
-        say(`  FAIL  ${label}: exit ${r.code} ${r.stderr.trim().split('\n').slice(-1)[0] || ''}`)
-        continue
-      }
-      if (!opts.schema) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return r.stdout.trim() }
-      const v = extractJson(r.stdout)
-      const missing = v ? validate(opts.schema, v) : ['no JSON object']
-      if (!missing.length) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return clean(opts.schema, v) }
-      say(`  retry ${label}: answer does not match the schema (${missing.slice(0, 3).join('; ')})`)
-      full = prompt + schemaNote(opts.schema) + '\n\nYour previous answer did not match the schema (' + missing.join('; ') + '). Answer again with the JSON object only.'
-    }
-    stats.failed++
-    return null
-  })
-  const parallel = thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(e => { say('  error: ' + (e && e.message || e)); return null })))
-  const phase = t => say('== ' + t)
-  const budget = { total: null, spent: () => 0, remaining: () => Infinity }
   try {
+    // the taxonomy and the known lists live outside the repository: copy them into one private folder, the only extra
+    // folder the agents may read, and point the prompts there
+    const context = join(scratch, 'context')
+    mkdirSync(context, { mode: 0o700 })
+    const copy = (f, i) => {
+      const to = join(context, String(i) + '-' + basename(f))
+      writeFileSync(to, readFileSync(resolve(f)), { mode: 0o600 })
+      return to
+    }
+    args = { ...args }
+    if (args.taxonomy) args.taxonomy = copy(args.taxonomy, 0)
+    if (Array.isArray(args.known)) args.known = args.known.map((f, i) => copy(f, i + 1))
+    const extraDirs = [context]
+    // the claude preset's git helper, from a copy whose path has no space (the permission rule is a plain prefix)
+    const ctx = {}
+    if (agentName === 'claude') {
+      const helper = join(context, 'git-ro.mjs')
+      writeFileSync(helper, readFileSync(GIT_RO), { mode: 0o600 })
+      if (/\s/.test(helper)) throw new Error('the temporary folder path has a space: ' + helper + ' (set TMPDIR)')
+      ctx.gitRoCmd = 'node ' + helper
+    }
+    if (agentName === 'codex') ctx.codexOff = codexIsolation(root, allowMcp, say)
+    if (logDir) prepareLogDir(logDir)
+    const limit = semaphore(jobs)
+    let seq = 0
+    const stats = { agents: 0, failed: 0 }
+
+    const agent = (prompt, opts = {}) => limit(async () => {
+      if (CANCELLED) return null
+      const n = ++seq
+      const label = opts.label || 'agent-' + n
+      const file = String(n).padStart(3, '0') + '-' + label.replace(/[^\w.-]+/g, '_')
+      const started = Date.now()
+      say(`  start ${label}`)
+      stats.agents++
+      prompt = prompt + presetNote(agentName, ctx.gitRoCmd)
+      let full = prompt + (opts.schema ? schemaNote(opts.schema) : '')
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        if (CANCELLED) return null
+        const out = join(scratch, file + '-' + attempt + '.txt')
+        const r = await runOnce(commandFor(agentName, root, out, extraDirs, ctx), full, timeout)
+        if (logDir) writeLog(join(logDir, file + (attempt > 1 ? '-retry' : '') + '.md'), '# prompt\n\n' + full + '\n\n# answer (exit ' + r.code + ')\n\n' + r.stdout + (r.stderr ? '\n\n# stderr\n\n' + r.stderr.slice(-4000) : ''))
+        if (r.code !== 0) {
+          say(`  FAIL  ${label}: exit ${r.code} ${r.stderr.trim().split('\n').slice(-1)[0] || ''}`)
+          continue
+        }
+        if (!opts.schema) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return r.stdout.trim() }
+        const v = extractJson(r.stdout)
+        const missing = v ? validate(opts.schema, v) : ['no JSON object']
+        if (!missing.length) { say(`  done  ${label} (${Math.round((Date.now() - started) / 1000)} s)`); return clean(opts.schema, v) }
+        say(`  retry ${label}: answer does not match the schema (${missing.slice(0, 3).join('; ')})`)
+        full = prompt + schemaNote(opts.schema) + '\n\nYour previous answer did not match the schema (' + missing.join('; ') + '). Answer again with the JSON object only.'
+      }
+      stats.failed++
+      return null
+    })
+    const parallel = thunks => Promise.all(thunks.map(t => Promise.resolve().then(t).catch(e => { say('  error: ' + (e && e.message || e)); return null })))
+    const phase = t => say('== ' + t)
+    const budget = { total: null, spent: () => 0, remaining: () => Infinity }
     const result = await workflow(args, agent, parallel, phase, m => say('  ' + m), budget)
     return { result, stats }
   } finally {
