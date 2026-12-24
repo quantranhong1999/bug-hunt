@@ -18,10 +18,13 @@ const finding = (title, file, line, severity = 'MEDIUM', category = 'logic') => 
 })
 const YES = { present: 'YES a:1', ships: 'YES a:1', triggered: 'YES a:1', wrong: 'YES a:1' }
 
+const NOTES = 'dependency sources are in /deps, not in vendor/'
+
 async function dryRun(effort, verdictFor) {
-  const labels = []
+  const labels = [], prompts = []
   const agent = async (prompt, opts) => {
     labels.push(opts.label)
+    prompts.push({ label: opts.label, prompt })
     if (opts.label === 'inventory') {
       return { shared: 'demo', skipped: [], components: [{ name: 'a', paths: ['src/a'], brief: 'b' }, { name: 'b', paths: ['src/b'], brief: 'b' }] }
     }
@@ -42,8 +45,8 @@ async function dryRun(effort, verdictFor) {
     }
     throw new Error('unexpected agent ' + opts.label)
   }
-  const result = await run({ root: '/repo', taxonomy: '/t.md', effort, paths: ['src'] }, agent, parallel, () => {}, () => {})
-  return { result, labels }
+  const result = await run({ root: '/repo', taxonomy: '/t.md', effort, paths: ['src'], context: NOTES }, agent, parallel, () => {}, () => {})
+  return { result, labels, prompts }
 }
 
 const tp = (severity = 'MEDIUM') => ({ ...YES, verdict: 'TRUE_POSITIVE', severity, reasoning: 'r' })
@@ -82,6 +85,15 @@ const fp = { present: 'YES', ships: 'YES', triggered: 'NO a:2', wrong: 'YES', ve
 {
   const { result } = await dryRun('high', title => (title === 'weak bug' ? { verdict: 'COULD_NOT_READ', present: 'NO', ships: 'NO', triggered: 'NO', wrong: 'NO', severity: 'LOW', reasoning: '' } : tp()))
   assert.deepEqual(result.unverified.map(f => f.title), ['weak bug'])
+}
+
+// every agent, voters included, gets the user's project notes and is told not to search the whole disk
+for (const effort of ['low', 'medium', 'high']) {
+  const { prompts } = await dryRun(effort, title => (title === 'split bug' ? fp : tp()))
+  assert.ok(prompts.some(p => p.label.startsWith('panel:')))
+  const without = text => prompts.filter(p => !p.prompt.includes(text)).map(p => p.label)
+  assert.deepEqual(without(NOTES), [], 'prompts without the project notes')
+  assert.deepEqual(without('Never search the whole disk'), [], 'prompts without the search limit')
 }
 
 // started without the skill's arguments: refuses
