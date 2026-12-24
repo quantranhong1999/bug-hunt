@@ -33,4 +33,4 @@ Use INSERT ... ON CONFLICT (order_number) DO NOTHING, or retry only on errors th
 OrderStoreTest: a store that times out once still holds one row for the order.
 
 ---
-Found by a static bug hunt and confirmed by a review panel (2/2 votes); not yet reproduced by running code.
+Found by a static [bug hunt](https://github.com/quantranhong1999/bug-hunt) and confirmed by a review panel (2/2 votes); not yet reproduced by running code.

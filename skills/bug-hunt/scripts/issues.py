@@ -13,6 +13,8 @@ import re
 import os
 import sys
 
+PROJECT_URL = "https://github.com/quantranhong1999/bug-hunt"  # linked from every draft's last line
+
 
 def link(repo_url, commit, path, line):
     if repo_url and commit:
@@ -48,7 +50,7 @@ def render(n, f, repo_url, commit):
         out += ["## Proof", "", f"`{proof.get('status')}`: `{proof.get('testClass')}` `{proof.get('testName')}`", "",
                 "```", (proof.get("failure") or "").strip(), "```", "",
                 "The failing test is attached as a patch (test only)." if proof.get("patch") else "", ""]
-    out += ["---", f"Found by a static bug hunt and confirmed by a review panel ({tally} votes)"
+    out += ["---", f"Found by a static [bug hunt]({PROJECT_URL}) and confirmed by a review panel ({tally} votes)"
             + (", reproduced by a failing test." if proof.get("status") == "REPRODUCED" else "; not yet reproduced by running code.")]
     return "\n".join(out).rstrip() + "\n"
 

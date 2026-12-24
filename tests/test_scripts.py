@@ -155,6 +155,7 @@ class AreaTest(Campaign):
                      "**Expected:** 1 row.", "**Actual:** 2 rows.", "## Why", "## Suggested fix", "## Test",
                      "[`src/orders/OrderStore.java:212`](https://example.com/acme/shop/blob/abc1234/src/orders/OrderStore.java#L212)"):
             self.assertIn(part, draft)
+        self.assertIn("Found by a static [bug hunt](https://github.com/quantranhong1999/bug-hunt) and confirmed by a review panel (2/2 votes)", draft)
         derived = read(os.path.join(out["dir"], "issues", "X01-B02.md"))
         self.assertIn("(derived from the trigger; check before filing)", derived)
 
