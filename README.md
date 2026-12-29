@@ -164,7 +164,7 @@ One run covers up to about 600 source files well. For a whole code base, the ski
 | Phase | What happens |
 |---|---|
 | **1. Plan** | Split the code into areas (about 600 files each), estimate the cost of each, write the tracker. |
-| **2. Hunt & check** | Per area: run the hunt, double-check every High and Critical finding by hand, compare every finding with upstream (newer commits, open PRs, the issue tracker), and mark duplicates. |
+| **2. Hunt & check** | Per area: run the hunt, double-check every High and Critical finding by hand, compare every finding with upstream (newer commits, open PRs, the issue tracker), and mark duplicates. At the end, one more pass over all findings catches the same bug reported from two areas. |
 | **3. File** | Only when you name a finding: re-check it against the latest code, then file it. |
 | **4. Rescan** | Later: re-check open findings on the new code, and hunt only what changed since. |
 
