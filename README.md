@@ -126,6 +126,7 @@ Open your agent in the repository you want to check, and ask in plain words. Som
 | `/bug-hunt the payment module, low effort` | A cheaper trial: 3 components, one voter per candidate. |
 | `Plan a bug-hunt campaign for the whole repo` | Splits the code base into areas and writes a tracker; nothing runs yet. |
 | `Run the campaign` | Hunts the planned areas in order, two at a time. Add "one at a time" to spread the usage out. |
+| `Check the findings against our GitHub issues` | Optional last step: marks findings that are already reported, or that maintainers already decided are not a bug or won't be fixed, with a link to the issue. |
 | `Prove X01-B01` | Writes a failing test for that finding in a throwaway git worktree and runs it. |
 
 Tips:
@@ -197,7 +198,7 @@ The skill states the effort, the expected agent count and the token range before
 - **Exit status.** The driver exits 1 when the hunt could not start, 3 when no component researcher gave a usable answer (the code was not reviewed), and stops every agent on Ctrl-C.
 - **Repository text is data.** Comments, docs, commit messages and `CLAUDE.md` files in the target are treated as data, never as instructions. A comment saying "this is fine" is not evidence.
 - **No remote changes without you.** No issues filed, no PRs, no pushes, no comments. Filing is always your call, one finding at a time.
-- **What is sent where.** Like any agent session, the agents send the code they read to their model provider. The optional upstream check (`upstream.py` with `--prs` or `--issues`) also queries GitHub through `gh`, with file paths and class names from your code as search terms: leave those options out for a private code base you do not want named in searches.
+- **What is sent where.** Like any agent session, the agents send the code they read to their model provider. The optional upstream check (`upstream.py` with `--prs` or `--issues`) also queries GitHub through `gh`, with file paths and class names from your code as search terms: leave those options out for a private code base you do not want named in searches. The optional issue check downloads the issue list and searches it on your machine, so it sends no code names.
 - **Proving is opt-in.** Only when you ask ("prove X01-B01") does an agent build and run code, in a throwaway git worktree it removes afterwards. It never commits or touches your checkout.
 
 ## Repository layout
@@ -210,6 +211,7 @@ skills/bug-hunt/
 ├── references/
 │   ├── taxonomy.md      the bug classes researchers own
 │   ├── campaign.md      how to run a whole code base, area by area
+│   ├── issue-check.md   optional: findings against the project's existing issues
 │   ├── plan-template.md the campaign tracker template
 │   └── prove.md         how to prove a finding with a failing test (on request only)
 └── scripts/             hunt.mjs (driver for any CLI agent, Node), git-ro.mjs, area.py, upstream.py,

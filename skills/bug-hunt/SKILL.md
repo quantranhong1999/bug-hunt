@@ -66,6 +66,7 @@ The workflow returns `confirmed`, `rejected`, `unverified`, `leads`, `notReached
    - Unverified, then leads, one line each. Rejected candidates: a count, with the list in `result.json`.
    - **Issue drafts**: `python3 -I <skill>/scripts/issues.py result.json issues --repo-url <https URL of the repo> --commit <sha> --report report.md --area <AREA>` (IDs and severities follow the report table) writes `issues/<AREA>-Bnn.md`, one per confirmed finding, ready to paste into an issue: what happens, how to reproduce (steps, expected, actual), why (evidence and contract), suggested fix, where the test goes, and the proof when there is one. Read a few before handing them over: steps must be concrete and match the trigger. Never file them: the user does, or asks for a specific one.
 5. **Transcript**: give the user the table and the two or three findings that matter most, with the report path.
+6. **Issue check (optional)**: when the user asks, compare the findings with the project's open and closed issues, and mark the ones already reported or that maintainers decided are not a bug, as `<skill>/references/issue-check.md` says. When they did not ask and the project has an issue tracker, offer it in one line.
 
 In a campaign, `<skill>/scripts/area.py` and `<skill>/scripts/upstream.py` do most of steps 2–3 (see `campaign.md`).
 

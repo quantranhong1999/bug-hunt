@@ -54,6 +54,7 @@ Tracker `plan.md`:
   2. For each group, read both findings' details and the cited code. Mark a duplicate only when one fix at one place resolves both; the same mistake in two separate places is two bugs, and when unsure keep both and note `see also <ID>`.
   3. Keep the first ID and set the other's Status to `dup of <ID>`, in the index and in its area report. When the duplicate names the better location or the higher severity, copy that to the kept finding and its issue draft. Never delete or renumber a finding.
   4. Log one line: groups looked at, duplicates marked, distinct findings left. Report the duplicates in the transcript, one line each, and give the campaign's total as distinct findings.
+- **Issue check (optional)**, after the final duplicate check: compare the findings with the project's open and closed issues, to mark what is already reported and what maintainers decided is not a bug or will not fix. On the user's ask, or offered in one line; see `issue-check.md`.
 
 ## Autonomous mode
 
@@ -65,12 +66,12 @@ When the user hands the campaign over ("be autonomous", "run it until X"), run w
 - Failures: a run that errors or returns nothing is resumed once (`resumeFromRunId`); if it fails again, set the row to `failed: <reason>` and go on with the next area.
 - Never file issues, open PRs, push, or prove findings in autonomous mode: those stay the user's call. Write the issue drafts only.
 - Context: keep the transcript short per area (the table and the High/Critical lines); everything else goes to the files. Compaction may happen mid-campaign: the tracker is the state, so resume from it.
-- At the stop: the final duplicate check (above), then a summary in the transcript (areas done, findings by severity, the most serious ones, usage left, what is next) and the same in the tracker log.
+- At the stop: the final duplicate check (above), the issue check if the user asked for it at the hand-over, then a summary in the transcript (areas done, findings by severity, the most serious ones, usage left, what is next) and the same in the tracker log.
 
 ## File (phase 3)
 
 Only on the user's ask, naming the findings; approval for one is not approval for the next.
-1. Fresh check: fetch the upstream branch, rerun `upstream.py` for the finding, search the target tracker for its class and symptom. Fixed, already reported or `dup of <ID>`: mark it in the index, do not file (file the kept ID instead, if the user agrees).
+1. Fresh check: fetch the upstream branch, rerun `upstream.py` for the finding, search the target tracker for its class and symptom. Fixed, already reported, `dup of <ID>`, `not a bug per #n` or `won't fix per #n`: mark it in the index, do not file (for a duplicate, file the kept ID instead, if the user agrees; for a maintainers' decision, only if the user overrules it).
 2. Re-read the cited code at the current tip; update file:line in the draft if the code moved; if the bug is gone, mark `gone at <sha>`.
 3. Target: the tracker the user names, else the one the campaign's Upstream line names; ask when unsure (a fork's bug may belong upstream).
 4. File the draft as written (title, body); add labels only if the user asked. Record `filed #n` in the findings index and the log.
