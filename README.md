@@ -125,7 +125,7 @@ Open your agent in the repository you want to check, and ask in plain words. Som
 | `Hunt for regressions since v2.3.0` | A `diff` run: only code changed since the tag, plus the code it calls. |
 | `/bug-hunt the payment module, low effort` | A cheaper trial: 3 components, one voter per candidate. |
 | `Plan a bug-hunt campaign for the whole repo` | Splits the code base into areas and writes a tracker; nothing runs yet. |
-| `Run the next two areas of the campaign` | Hunts the next planned areas, two at a time. |
+| `Run the campaign` | Hunts the planned areas in order, two at a time. Add "one at a time" to spread the usage out. |
 | `Prove X01-B01` | Writes a failing test for that finding in a throwaway git worktree and runs it. |
 
 Tips:
@@ -159,7 +159,7 @@ The skill never files issues, opens pull requests or pushes. You decide what to 
 
 ## Large code bases: campaigns
 
-One run covers up to about 600 source files well. For a whole code base, the skill runs a **campaign**: it splits the code into areas and hunts them one at a time, keeping all state in a tracker file (`plan.md`) so any later session can pick up where the last one stopped.
+One run covers up to about 600 source files well. For a whole code base, the skill runs a **campaign**: it splits the code into areas and hunts them two at a time, keeping all state in a tracker file (`plan.md`) so any later session can pick up where the last one stopped.
 
 | Phase | What happens |
 |---|---|
@@ -170,7 +170,7 @@ One run covers up to about 600 source files well. For a whole code base, the ski
 
 Finding IDs are stable (`J03-B01` = area `J03`, bug 1): they never change once written, so you can refer to them in issues and commits.
 
-You can hand a campaign over completely: *"Run the campaign autonomously, two areas at a time, stop at 80% of my weekly usage."* The skill then decides the small things itself, writes each decision in the tracker's log, reports each area as it finishes, and stops at your limit. It still never files, pushes or proves anything on its own.
+You can hand a campaign over completely: *"Run the campaign autonomously, stop at 80% of my weekly usage."* The skill then decides the small things itself, writes each decision in the tracker's log, reports each area as it finishes, and stops at your limit. Two areas run at once by default: the total cost is about the same as one after the other, but a short usage window (such as a 5-hour limit) fills up faster, so say *"one area at a time"* if you need room for other work. It still never files, pushes or proves anything on its own.
 
 Two helper scripts do the bookkeeping:
 
